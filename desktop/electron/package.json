@@ -1,0 +1,10 @@
+{
+  "name": "jarvis-shell",
+  "version": "3.0.0",
+  "private": true,
+  "description": "Optional Electron window for the JARVIS HUD (the default launcher uses an app-mode browser window instead, which needs no extra runtime).",
+  "main": "main.js",
+  "dependencies": {
+    "electron": "33.2.1"
+  }
+}

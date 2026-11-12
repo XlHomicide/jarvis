@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="65%">
+      <stop offset="0" stop-color="#0b2433"/>
+      <stop offset="1" stop-color="#02060a"/>
+    </radialGradient>
+    <radialGradient id="core" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.3" stop-color="#7ff3ff"/>
+      <stop offset="0.75" stop-color="#19e6ff" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#19e6ff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="6" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <g fill="none" stroke="#19e6ff" filter="url(#glow)" transform="translate(256 256)">
+    <circle r="196" stroke-width="3" stroke-dasharray="2 12" opacity="0.7"/>
+    <g stroke-width="14" stroke-linecap="round" opacity="0.95">
+      <path d="M0-160A160 160 0 0 1 113-113"/>
+      <path d="M160 0A160 160 0 0 1 113 113"/>
+      <path d="M0 160A160 160 0 0 1-113 113"/>
+      <path d="M-160 0A160 160 0 0 1-113-113"/>
+    </g>
+    <circle r="118" stroke-width="2" stroke-dasharray="3 9" opacity="0.6"/>
+    <path d="M0-92L80 46H-80Z" stroke-width="4" opacity="0.65"/>
+    <circle r="66" stroke-width="5"/>
+  </g>
+  <circle cx="256" cy="256" r="62" fill="url(#core)"/>
+</svg>

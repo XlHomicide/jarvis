@@ -1,0 +1,11 @@
+{
+  "name": "discord_webhook",
+  "title": "Discord alerts",
+  "description": "Post JARVIS alerts (bot crashes, failed services, low disk) to a Discord channel through a webhook.",
+  "version": "1.0.0",
+  "max_risk": "low",
+  "permissions": ["network", "notify"],
+  "secrets": ["webhook_url"],
+  "config": {"min_level": {"type": "string", "default": "error", "description": "forward at or above: info | warning | error | critical"}},
+  "enabled_by_default": false
+}

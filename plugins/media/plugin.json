@@ -1,0 +1,11 @@
+{
+  "name": "media",
+  "title": "Media & Spotify",
+  "description": "Control Spotify and any MPRIS media player (play, pause, next, previous, volume, now playing) via playerctl.",
+  "version": "1.0.0",
+  "max_risk": "low",
+  "permissions": ["media"],
+  "requires_binaries": ["playerctl"],
+  "config": {"preferred_player": {"type": "string", "default": "spotify", "description": "player name for playerctl (e.g. spotify, firefox); empty = any"}},
+  "enabled_by_default": true
+}

@@ -1,0 +1,22 @@
+[project]
+name = "jarvis-os"
+version = "3.0.0"
+description = "JARVIS — personal AI operating system for Linux desktops"
+requires-python = ">=3.11"
+readme = "README.md"
+license = { text = "Proprietary — personal use" }
+
+[project.scripts]
+jarvis = "jarvis.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["backend"]
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+pythonpath = ["backend", "backend/tests"]
+addopts = "-p no:cacheprovider"
+
+[tool.ruff]
+line-length = 140
+target-version = "py311"

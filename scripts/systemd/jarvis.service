@@ -1,0 +1,21 @@
+# systemd *user* unit (never root). Installed by: scripts/install.sh --systemd
+# Desktop control needs your graphical session's environment; the XDG autostart entry
+# (scripts/install.sh --autostart) is usually the better choice on XFCE.
+[Unit]
+Description=JARVIS personal AI operating system
+After=graphical-session.target network-online.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/jarvis serve --no-ui --quiet
+Restart=on-failure
+RestartSec=5
+# Allow JARVIS to find the X display started by your login session
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=%h/.Xauthority
+NoNewPrivileges=true
+PrivateTmp=false
+
+[Install]
+WantedBy=default.target

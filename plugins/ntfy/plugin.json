@@ -1,0 +1,15 @@
+{
+  "name": "ntfy",
+  "title": "Phone push (ntfy)",
+  "description": "Push JARVIS alerts to your iPhone through ntfy (free app; self-hostable). Uses a private topic name you choose.",
+  "version": "1.0.0",
+  "max_risk": "low",
+  "permissions": ["network", "notify"],
+  "secrets": ["access_token"],
+  "config": {
+    "server": {"type": "string", "default": "https://ntfy.sh", "description": "ntfy server URL"},
+    "topic": {"type": "string", "default": "", "description": "a long, unguessable topic name (required)"},
+    "min_level": {"type": "string", "default": "warning", "description": "forward notifications at or above: info | warning | error | critical"}
+  },
+  "enabled_by_default": false
+}

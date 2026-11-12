@@ -1,0 +1,10 @@
+{
+  "name": "browser",
+  "title": "Web browser",
+  "description": "Open web searches and sites in your default browser.",
+  "version": "1.0.0",
+  "max_risk": "low",
+  "permissions": ["desktop"],
+  "config": {"search_engine": {"type": "string", "default": "https://duckduckgo.com/?q={q}", "description": "search URL template ({q} = query)"}},
+  "enabled_by_default": true
+}

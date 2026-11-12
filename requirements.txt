@@ -1,0 +1,9 @@
+# JARVIS runtime dependencies (kept deliberately small — ~60 MB installed)
+fastapi>=0.110
+uvicorn>=0.29
+websockets>=12.0
+python-multipart>=0.0.9
+openai>=1.66          # Responses API; the 3.x SDK is fully supported
+psutil>=5.9
+pydantic>=2.6
+cryptography>=41

@@ -1,0 +1,4 @@
+# Optional: offline speech recognition + wake word ("Hey JARVIS") — ~10 MB + a 40 MB model
+vosk>=0.3.45
+# Optional higher-accuracy wake word (pulls onnxruntime + numpy, ~60 MB):
+# openwakeword>=0.6

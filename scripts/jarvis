@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# JARVIS launcher — resolves the install directory (even through symlinks) and runs the CLI in the venv.
+set -euo pipefail
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+JARVIS_DIR="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
+PY="$JARVIS_DIR/.venv/bin/python"
+if [ ! -x "$PY" ]; then
+  echo "JARVIS virtualenv not found at $JARVIS_DIR/.venv — run $JARVIS_DIR/scripts/install.sh" >&2
+  exit 1
+fi
+export PYTHONPATH="$JARVIS_DIR/backend${PYTHONPATH:+:$PYTHONPATH}"
+exec "$PY" -m jarvis "$@"

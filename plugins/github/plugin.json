@@ -1,0 +1,11 @@
+{
+  "name": "github",
+  "title": "GitHub",
+  "description": "Read your repositories, issues, pull requests and notifications (uses the gh CLI login, or a token you store).",
+  "version": "1.0.0",
+  "max_risk": "low",
+  "permissions": ["network"],
+  "secrets": ["token"],
+  "config": {},
+  "enabled_by_default": false
+}

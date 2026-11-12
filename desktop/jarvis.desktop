@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=JARVIS
+GenericName=Personal AI Operating System
+Comment=Talk to and control your laptop with JARVIS
+Exec=__JARVIS_BIN__ launch
+Icon=jarvis
+Terminal=false
+Categories=Utility;System;
+Keywords=jarvis;assistant;ai;voice;automation;
+StartupWMClass=JARVIS

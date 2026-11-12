@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+desktop/electron/node_modules/
+.env
+*.db
+*.db-wal
+*.db-shm
+/data/
+test-artifacts/
