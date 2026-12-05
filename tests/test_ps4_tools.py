@@ -98,8 +98,7 @@ def test_launch_without_window_is_not_reported_as_shown(tmp_path, monkeypatch):
     m = _fake_app(tmp_path, monkeypatch, "exec sleep 60")
     monkeypatch.setattr(type(m), "running_pids", lambda self: [])
     monkeypatch.setattr(type(m), "window_title", lambda self: None)
-    monkeypatch.setattr(ps4_tools.time, "time", iter(range(0, 1000, 30)).__next__)   # skip the 20 s wait
-    monkeypatch.setattr(ps4_tools.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ps4_tools, "LAUNCH_WAIT_S", 1.5)   # short wait; never patch the global clock (other threads use it)
     res = m.launch()
     try:
         assert res["started"] is True and res["window_shown"] is False and "not appeared yet" in res["note"]

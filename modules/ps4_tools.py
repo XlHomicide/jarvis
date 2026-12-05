@@ -21,6 +21,9 @@ from modules.base import MODULES_DIR, Field, Module, ModuleError, run_logged
 from modules.manager import manager
 
 
+LAUNCH_WAIT_S = 20   # how long launch() waits for the app's window before reporting "started, no window yet"
+
+
 def _git(path: Path, *args: str, timeout: int = 60) -> tuple[int, str]:
     p = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True, timeout=timeout)
     return p.returncode, (p.stdout or p.stderr).strip()
@@ -123,7 +126,7 @@ class DesktopApp(Module):
             proc = subprocess.Popen([str(self.path() / self.launcher)], cwd=self.path(), env=env, stdout=fh, stderr=fh,
                                     stdin=subprocess.DEVNULL, start_new_session=True)
         # report only what is verified: a live process is "started"; "window_shown" needs an actual window
-        deadline = time.time() + 20
+        deadline = time.time() + LAUNCH_WAIT_S
         window = None
         while time.time() < deadline:
             time.sleep(1)
