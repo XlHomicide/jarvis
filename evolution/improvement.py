@@ -49,6 +49,14 @@ def collect_evidence(include_dependencies: bool = True) -> dict:
     ev["failed_tests"] = [{"target": r["target"], "kind": r["target_kind"], "failed": [s["stage"] + ": " + s["detail"] for s in json.loads(r["results"]) if not s["passed"]]}
                           for r in db.query("SELECT * FROM test_runs WHERE passed=0 ORDER BY id DESC LIMIT 5")]
     ev["log_errors"] = _log_errors()
+    try:
+        from modules import manager as _mm
+        ev["modules"] = [{"id": mid, "name": m.name, "enabled": m.enabled, "status": h["status"],
+                          "detail": h.get("error") or h.get("connected_detail"),
+                          "update_available": m.cfg("latest_known") if hasattr(m, "cfg") else None}
+                         for mid, m in _mm.modules.items() for h in [_mm.health(mid)]]
+    except Exception as exc:
+        ev["modules"] = f"unavailable: {exc}"
     # live micro-benchmarks (actually measured now)
     from memory.store import relevant_memories
     t0 = time.perf_counter(); relevant_memories("network files project update", 15); mem_ms = (time.perf_counter() - t0) * 1000

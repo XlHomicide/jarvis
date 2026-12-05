@@ -5,10 +5,10 @@ import { views } from "./views.js";
 import { voice } from "./voice.js";
 
 const NAV = [
-  ["dashboard", "◉", "Dashboard"], ["chat", "✦", "Chat"], ["approvals", "⚑", "Approvals"],
+  ["command", "◎", "Command Centre"], ["dashboard", "◉", "Dashboard"], ["chat", "✦", "Chat"], ["approvals", "⚑", "Approvals"],
   ["tasks", "☑", "Tasks & Notes"], ["calendar", "▦", "Calendar"], ["briefing", "☀", "Briefing"],
   ["files", "▤", "Files"], ["system", "⌁", "System"], ["diagnostics", "✚", "Diagnostics"],
-  ["agents", "⬡", "Agents"], ["evolution", "⧉", "Evolution"], ["memory", "◈", "Memory"], ["market", "↗", "Markets & News"],
+  ["agents", "⬡", "Agents"], ["evolution", "⧉", "Evolution"], ["modules", "▣", "Modules"], ["memory", "◈", "Memory"], ["market", "↗", "Markets & News"],
   ["calls", "☏", "Calls"], ["notifications", "◔", "Notifications"], ["updates", "⟳", "Updates"],
   ["settings", "⚙", "Settings"],
 ];
@@ -83,8 +83,8 @@ async function refreshCounts() {
 }
 
 function route() {
-  const key = (location.hash.replace(/^#\//, "") || "dashboard").split("?")[0];
-  const view = views[key] || views.dashboard;
+  const key = (location.hash.replace(/^#\//, "") || "command").split("?")[0];
+  const view = views[key] || views.command;
   document.querySelectorAll(".nav a[data-view]").forEach((a) => a.classList.toggle("active", a.dataset.view === key));
   if (state.cleanup) { try { state.cleanup(); } catch {} state.cleanup = null; }
   const main = document.getElementById("main");

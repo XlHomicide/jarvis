@@ -3,6 +3,8 @@ import { api, bus, del, get, isDesktop, patch, post, put } from "./api.js";
 import { $, ago, bar, bytes, card, duration, empty, fmtClock, fmtTime, form, h, modal, pill, sparkline, toast } from "./ui.js";
 import { voice } from "./voice.js";
 import { evolution } from "./evolution.js";
+import { modules } from "./modules.js";
+import { command } from "./command.js";
 
 const head = (title, sub, ...actions) => h("div", { class: "view-head" }, h("div", {}, h("h1", {}, title), sub ? h("div", { class: "sub" }, sub) : null),
   h("div", { class: "actions" }, ...actions));
@@ -43,7 +45,7 @@ async function dashboard(root) {
     sparkline(cpuC, series.cpu); sparkline(memC, series.mem, 100, "#2fe39b");
   };
   const integ = Object.entries(s.integrations).map(([k, v]) => h("div", { class: "row" }, h("span", { class: `dot ${v ? "ok" : ""}` }), k.replace("_", " "),
-    h("span", { class: "muted", style: { marginLeft: "auto" } }, v ? "connected" : "not configured")));
+    h("span", { class: "muted", style: { marginLeft: "auto" } }, v ? "configured" : "not configured")));
   const [tasks, events, approvals, notes] = await Promise.all([get("/api/tasks"), get("/api/events?days=2"), get("/api/approvals"), get("/api/notifications")]);
   const quick = h("div", { class: "row wrap" },
     btn("☀ Briefing", async () => { await run(() => post("/api/briefing/run?speak=true"), "Briefing delivered"); location.hash = "#/briefing"; }),
@@ -95,7 +97,16 @@ async function chat(root) {
   const addMsg = (m) => {
     const el = h("div", { class: `msg ${m.role}` }, m.content, h("span", { class: "meta" }, `${m.role === "user" ? (m.source || "you") : "JARVIS"} · ${fmtClock(m.created_at)}`));
     if (m.role === "assistant") el.append(h("button", { class: "say", title: "Speak", onclick: () => voice.say(m.content) }, "🔊"));
+    if (m.role === "assistant" && live) { live.remove(); live = null; }
     msgs.insertBefore(el, thinking); msgs.scrollTop = msgs.scrollHeight;
+  };
+  let live = null;
+  const onDelta = (d) => {
+    if (d.conversation_id !== cid) return;
+    if (d.reset) { live?.remove(); live = null; return; }
+    thinking.hidden = true;
+    if (!live) { live = h("div", { class: "msg assistant live" }); msgs.insertBefore(live, thinking); }
+    live.textContent += d.text; msgs.scrollTop = msgs.scrollHeight;
   };
   async function load() {
     set(msgs, thinking);
@@ -108,8 +119,10 @@ async function chat(root) {
     if (!cid) { cid = (await post("/api/conversations")).id; sessionStorage.setItem("jarvis_cid", cid); }
     thinking.hidden = false; msgs.scrollTop = msgs.scrollHeight;
     try {
-      const r = await post("/api/chat", { message: text, conversation_id: cid, voice: viaVoice });
-      if ((viaVoice || speakToggle.checked) && r.reply) await voice.say(r.reply);
+      const speak = viaVoice || speakToggle.checked;
+      const speechId = speak ? voice.beginSpeech() : null;
+      const r = await post("/api/chat", { message: text, conversation_id: cid, voice: viaVoice, speak, speech_id: speechId });
+      if (r.speech?.error) voice.speechFailed(speechId, r.speech.error);
       renderList(await get("/api/conversations"));
     } catch (e) { toast({ title: "Chat error", body: e.message, level: "error" }); }
     finally { thinking.hidden = true; }
@@ -132,6 +145,7 @@ async function chat(root) {
   const offs = [
     bus.on("chat.message", (m) => { if (m.conversation_id === cid) addMsg(m); else get("/api/conversations").then(renderList); }),
     bus.on("chat.thinking", (d) => { if (d.conversation_id === cid) thinking.hidden = d.state !== "start"; }),
+    bus.on("chat.delta", onDelta),
     bus.on("chat.tool", (d) => { if (d.conversation_id === cid) thinking.textContent = `JARVIS → ${d.tool.replaceAll("_", " ")}…`; }),
     bus.on("voice.level", (l) => level.style.width = `${Math.min(100, l * 800)}%`),
     bus.on("voice.state", (st) => { status.textContent = { idle: "Voice idle", listening: "Listening…", wake: `Say "Jarvis…"`, thinking: "Processing…", speaking: "Speaking (talk to interrupt)" }[st];
@@ -536,6 +550,7 @@ async function settings(root) {
   };
   // voice devices
   const voiceCard = h("div");
+  const engineCard = h("div");
   (async () => {
     const st = await get("/api/voice/status").catch(() => ({}));
     let devs = { inputs: [], outputs: [] }; try { devs = await voice.devices(); } catch {}
@@ -544,16 +559,50 @@ async function settings(root) {
     const sens = h("input", { type: "range", min: "0.005", max: "0.12", step: "0.005", value: voice.threshold, oninput: (e) => voice.setThreshold(+e.target.value) });
     const auto = h("input", { type: "checkbox", checked: localStorage.getItem("jarvis_autoplay") !== "0", onchange: (e) => localStorage.setItem("jarvis_autoplay", e.target.checked ? "1" : "0") });
     set(voiceCard, card("Voice", h("div", { class: "col" },
-      h("div", { class: "row wrap" }, pill(st.tts ? "Fish Audio TTS ready" : "Fish Audio not configured", st.tts ? "ok" : "warn"), pill(`model ${st.model || "?"}`), st.stt_fallback_openai ? pill("OpenAI transcription fallback", "info") : null, st.voice_id ? pill("custom voice", "ok") : pill("default voice")),
+      h("div", { class: "row wrap" }, pill(st.tts ? `Kokoro voice ${st.voice}` : "Kokoro voice not operational", st.tts ? "ok" : "err"),
+        pill(st.fish_asr ? "Fish Audio speech recognition" : "Fish Audio recognition not configured", st.fish_asr ? "ok" : "warn"),
+        st.stt_fallback_openai ? pill("OpenAI transcription fallback", "info") : null),
       h("label", { class: "field" }, "Microphone", micSel), h("label", { class: "field" }, "Speaker", spkSel), h("label", { class: "field" }, "Voice detection sensitivity (lower = more sensitive)", sens),
       h("label", { class: "switch" }, auto, "Play spoken alerts/briefings on this device"),
       field("voice_speed", "Speech speed (0.5–2.0)", "number"), field("continuous_conversation", "Continuous conversation", "checkbox"),
       btn("Test voice", () => voice.say("Good day. All systems are operational."), "sm"))));
-    prefs.append(voiceCard);
+    prefs.append(voiceCard, engineCard);
   })();
+  // speech engine: Fish Audio (cloud) or Kokoro (local) + Kokoro voice selection/preview
+  const renderEngine = async () => {
+    const e = await get("/api/voice/engines").catch(() => null);
+    if (!e) return set(engineCard, card("Voice (Kokoro)", h("div", { class: "muted" }, "Voice status unavailable")));
+    const k = e.kokoro;
+    const label = (v) => `${v.name} · ${v.gender}${v.grade ? ` · grade ${v.grade}` : ""}${v.id === k.voice ? " (active)" : ""}`;
+    const groups = {};
+    (k.voices || []).filter((v) => v.supported).forEach((v) => (groups[v.language] ||= []).push(v));
+    const order = Object.keys(groups).sort((a, b) => (a === "British English" ? -1 : b === "British English" ? 1 : a.localeCompare(b)));
+    const voiceSel = h("select", { class: "input", disabled: !k.installed },
+      order.map((lang) => h("optgroup", { label: lang }, groups[lang].map((v) => h("option", { value: v.id, selected: v.id === k.voice }, label(v))))));
+    const preview = btn("▶ Preview", async () => {
+      preview.disabled = true;
+      try { const r = await post("/api/voice/preview", { voice: voiceSel.value }); voice.play(r.url); }
+      catch (ex) { toast({ title: "Preview", body: ex.message, level: "error" }); }
+      finally { preview.disabled = false; }
+    }, "sm");
+    const use = btn("Use this voice", async () => {
+      try { await put("/api/voice/kokoro", { voice: voiceSel.value }); toast({ title: "Voice saved", body: voiceSel.value }); renderEngine(); }
+      catch (ex) { toast({ title: "Voice", body: ex.message, level: "error" }); }
+    }, "sm primary");
+    preview.disabled = use.disabled = !k.operational;
+    set(engineCard, card("Voice (Kokoro)", h("div", { class: "col" },
+      h("div", { class: "row wrap" }, pill(k.operational ? `speaking as ${k.voice}` : `Kokoro ${k.status}`, k.operational ? "ok" : "err"),
+        e.last_engine?.error ? pill(`last error: ${e.last_engine.error}`.slice(0, 90), "err") : null),
+      h("label", { class: "field" }, "JARVIS's voice for every spoken reply, briefing, reminder and call (British voices first)", voiceSel),
+      h("div", { class: "row wrap" }, preview, use),
+      h("div", { class: "muted", style: { fontSize: "12px" } }, k.installed
+        ? "Kokoro is JARVIS's only voice engine and runs on this computer. Speed: “Speech speed” in the Voice card. If Kokoro fails, JARVIS shows the error instead of switching voice."
+        : h("span", {}, "Kokoro is not installed – JARVIS cannot speak. ", h("a", { href: "#/modules" }, "Install it in Modules"), ".")))));
+  };
+  renderEngine();
   // secrets (desktop only)
   const secretInputs = {};
-  const labels = { openai_api_key: "OpenAI API key", openai_model: "OpenAI model", fish_api_key: "Fish Audio API key", fish_voice_id: "Fish Audio voice (reference id)", twilio_account_sid: "Twilio Account SID", twilio_auth_token: "Twilio Auth Token", twilio_from_number: "Twilio phone number", owner_phone_number: "Your phone number", imap_host: "IMAP host", imap_user: "IMAP user", imap_password: "IMAP password" };
+  const labels = { openai_api_key: "OpenAI API key", openai_model: "OpenAI model", fish_api_key: "Fish Audio API key (speech recognition)", twilio_account_sid: "Twilio Account SID", twilio_auth_token: "Twilio Auth Token", twilio_from_number: "Twilio phone number", owner_phone_number: "Your phone number", imap_host: "IMAP host", imap_user: "IMAP user", imap_password: "IMAP password" };
   const secrets = card("API keys & integrations (encrypted, never leave this computer)", isDesktop ? h("div", { class: "col" },
     Object.entries(labels).map(([k, l]) => { const inp = h("input", { class: "input", type: k.includes("key") || k.includes("token") || k.includes("password") ? "password" : "text", placeholder: s.secrets[k]?.configured ? `configured (${s.secrets[k].masked})` : "not set" }); secretInputs[k] = inp; return h("label", { class: "field" }, l, inp); }),
     btn("Save keys", async () => { const out = {}; for (const [k, el] of Object.entries(secretInputs)) if (el.value) out[k] = el.value; await run(() => put("/api/settings/secrets", { secrets: out }), "Keys saved"); }, "primary"))
@@ -563,4 +612,4 @@ async function settings(root) {
   root.append(head("Settings", "", btn("Save preferences", save, "primary")), prefs, h("div", { class: "grid g2", style: { marginTop: "16px" } }, secrets, pw));
 }
 
-export const views = { dashboard, chat, approvals, tasks, calendar, briefing, files, system, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution };
+export const views = { dashboard, chat, approvals, tasks, calendar, briefing, files, system, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution, modules, command };

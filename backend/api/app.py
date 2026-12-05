@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import agents  # noqa: F401  (registers tools)
+import modules  # noqa: F401  (registers module adapters + tools)
 from backend.services import briefing, kv, notifications, personal
 from core import config
 from core.computer_control import files, system
@@ -54,6 +55,11 @@ async def lifespan(app: FastAPI):
     except Exception:
         log.exception("capability discovery failed")
     scheduler.start()
+    try:
+        from modules import manager as _modules
+        _modules.warm()   # module health checks run in the background; chats never wait for them
+    except Exception:
+        log.exception("module warm-up failed")
     log.info("JARVIS core %s started on %s:%s", VERSION, settings.host, settings.port)
     notifications.notify("JARVIS online", f"Core v{VERSION} started.", category="system", desktop=False)
     yield
@@ -237,13 +243,56 @@ class ChatIn(BaseModel):
     message: str
     conversation_id: int | None = None
     voice: bool = False
+    speak: bool = False              # speak the reply as it streams (segments go to the client that asked)
+    speech_id: str | None = None     # client-chosen id so it plays only its own segments
+
+
+def _speech_stream(cid, speech_id):
+    """A SpeechStream if Kokoro can speak, else (None, error) – the error is reported, never another voice."""
+    from voice import fish_audio, streaming
+    try:
+        fish_audio._kokoro_module().warm()   # model loads while the AI is still thinking
+        return streaming.SpeechStream(cid, speech_id), None
+    except Exception as exc:
+        return None, str(exc)
 
 
 @app.post("/api/chat")
 def chat(body: ChatIn, p: Principal = Auth):
     if not body.message.strip():
         raise HTTPException(400, "Empty message")
-    return engine.chat(body.message.strip(), p, body.conversation_id, voice=body.voice)
+    speech, err = _speech_stream(body.conversation_id, body.speech_id) if body.speak else (None, None)
+    res = engine.chat(body.message.strip(), p, body.conversation_id, voice=body.voice, speech=speech)
+    if body.speak:
+        res["speech"] = {"id": speech.id} if speech else {"error": err}
+    return res
+
+
+class SpeakStreamIn(BaseModel):
+    text: str
+    speech_id: str | None = None
+
+
+@app.post("/api/voice/speak_stream")
+def voice_speak_stream(body: SpeakStreamIn, p: Principal = Auth):
+    """Speak given text (e.g. replaying a message) segment by segment: the first sentence plays almost at once."""
+    if not body.text.strip():
+        raise HTTPException(400, "Nothing to say")
+    speech, err = _speech_stream(None, body.speech_id)
+    if not speech:
+        raise HTTPException(503, err)
+    speech.feed(body.text[:20000])
+    speech.finish()
+    return {"id": speech.id}
+
+
+@app.get("/api/voice/segment/{key}.mp3")
+def voice_segment(key: str, p: Principal = Auth):
+    from voice import streaming
+    data = streaming.segments.get(key)
+    if data is None:
+        raise HTTPException(404)
+    return Response(data, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/conversations")
@@ -307,7 +356,9 @@ async def voice_speak(body: SpeakIn, p: Principal = Auth):
 @app.post("/api/voice/stop")
 def voice_stop(p: Principal = Auth):
     from voice import fish_audio
+    from voice import streaming
     stopped = fish_audio.speaker.stop()
+    stopped = bool(streaming.cancel_all()) or stopped    # drop unspoken segments of streamed replies
     bus.publish("voice.stop", {})
     return {"stopped": stopped}
 
@@ -323,8 +374,55 @@ def voice_audio(name: str, p: Principal = Auth):
 @app.get("/api/voice/status")
 def voice_status(p: Principal = Auth):
     from voice import fish_audio
-    return {"tts": fish_audio.configured(), "voice_id": bool(config.get("fish_voice_id")),
-            "model": settings.fish_tts_model, "stt_fallback_openai": bool(config.get("openai_api_key"))}
+    from modules import manager as _mm
+    return {"tts": fish_audio.tts_available(), "tts_provider": "kokoro", "voice": _mm.get("kokoro").cfg("voice"),
+            "fish_asr": fish_audio.configured(), "stt_provider": kv.get("stt_provider", "auto"),
+            "stt_fallback_openai": bool(config.get("openai_api_key")), "last_engine": fish_audio.last_engine}
+
+
+@app.get("/api/voice/engines")
+def voice_engines(p: Principal = Auth):
+    """Speech output for Settings: Kokoro (the only engine) – state, active voice, official voice list."""
+    from modules import manager as _mm
+    from voice import fish_audio
+    k = _mm.get("kokoro")
+    h = _mm.health("kokoro")
+    return {"provider": "kokoro", "speed": kv.get("voice_speed", 1.0), "last_engine": fish_audio.last_engine,
+            "kokoro": {"enabled": k.enabled, "installed": bool(h.get("installed")), "operational": bool(h.get("operational")),
+                       "status": h.get("status"), "detail": h.get("error") or h.get("connected_detail"),
+                       "voice": k.cfg("voice"), "voices": k.voices()}}
+
+
+class VoicePreviewIn(BaseModel):
+    voice: str
+    text: str | None = None
+
+
+@app.post("/api/voice/preview")
+async def voice_preview(body: VoicePreviewIn, p: Principal = Auth):
+    """Speak a sample with a specific Kokoro voice (does not change the active voice)."""
+    from voice import fish_audio
+    sample = (body.text or "Good evening. I am JARVIS. All systems are online and ready.")[:300]
+    try:
+        path = await asyncio.to_thread(fish_audio.kokoro_synthesize, sample, "mp3", None, body.voice)
+    except Exception as exc:
+        raise HTTPException(409, f"Kokoro preview unavailable: {exc}")
+    return {"url": f"/api/voice/audio/{path.name}"}
+
+
+class KokoroVoiceIn(BaseModel):
+    voice: str
+
+
+@app.put("/api/voice/kokoro")
+def voice_kokoro_set(body: KokoroVoiceIn, p: Principal = Auth):
+    """Save the active Kokoro voice (persistent: stored in the JARVIS settings database)."""
+    from modules import manager as _mm
+    k = _mm.get("kokoro")
+    if body.voice not in {v["id"] for v in k.voices() if v["supported"]}:
+        raise HTTPException(400, f"Unknown or unsupported Kokoro voice '{body.voice}'")
+    k.set_cfg({"voice": body.voice})
+    return {"voice": body.voice}
 
 
 # ------------------------------------------------------------------ approvals / operations / agents
@@ -782,10 +880,22 @@ class PrefsIn(BaseModel):
 @app.put("/api/settings")
 def settings_put(body: PrefsIn, p: Principal = Auth):
     for k, v in body.preferences.items():
+        if k == "tts_provider":
+            raise HTTPException(400, "Kokoro is JARVIS's only voice engine; it cannot be switched. Change the Kokoro voice or speed instead.")
         if k not in kv.DEFAULTS and k not in ("summary_time", "public_url"):
             raise HTTPException(400, f"Unknown setting '{k}'")
         if k == "allowed_roots" and not p.is_local:
             raise HTTPException(403, "allowed_roots can only be changed from the desktop")
+        if k == "ai_provider":
+            if v not in ("openai", "ollama"):
+                raise HTTPException(400, "ai_provider must be 'openai' or 'ollama'")
+            if v == "ollama":
+                from modules import manager as _mm
+                ok, why = _mm.available("ollama")
+                if not ok:
+                    raise HTTPException(409, f"Cannot switch to Ollama: {why}")
+        if k == "stt_provider" and v not in ("auto", "whisper"):
+            raise HTTPException(400, "stt_provider must be 'auto' or 'whisper'")
         kv.set(k, v)
     if "location_name" in body.preferences and "latitude" not in body.preferences:
         try:
@@ -828,8 +938,11 @@ def status(p: Principal = Auth):
         "unread_notifications": db.one("SELECT COUNT(*) AS n FROM notifications WHERE read=0")["n"],
         "open_tasks": db.one("SELECT COUNT(*) AS n FROM tasks WHERE status='open'")["n"],
         "integrations": {"openai": bool(config.get("openai_api_key")), "fish_audio": fish_audio.configured(),
-                         "telephony": telephony.configured(), "email": bool(config.get("imap_host"))},
+                         # calls need Twilio *and* a public URL (Twilio fetches the Kokoro audio from it)
+                         "telephony": telephony.configured() and bool(telephony.public_url()),
+                         "email": bool(config.get("imap_host") and config.get("imap_user"))},
         "model": engine.model(),
+        "provider": engine.provider(),
     }
 
 
@@ -837,6 +950,8 @@ def status(p: Principal = Auth):
 from backend.api.evolution_routes import router as evolution_router  # noqa: E402  (needs principal/local_only above)
 
 app.include_router(evolution_router)
+from backend.api.modules_routes import router as modules_router  # noqa: E402
+app.include_router(modules_router)
 
 
 # ------------------------------------------------------------------ static web app

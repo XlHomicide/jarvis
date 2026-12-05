@@ -40,6 +40,16 @@ class Tool:
     # e.g. sudo / software install: approve from the desktop only. May be a per-call predicate.
     local_approval_only: bool | Callable[[dict], bool] = False
     extension: str | None = None  # set for tools provided by an installed extension
+    module: str | None = None     # set for tools provided by an integrated module
+    available: Callable[[], tuple[bool, str]] | None = None  # e.g. module operational? (hidden + refused if not)
+
+    def is_available(self) -> tuple[bool, str]:
+        if self.available is None:
+            return True, "ok"
+        try:
+            return self.available()
+        except Exception as exc:
+            return False, f"availability check failed: {exc}"
 
     def requires_local(self, args: dict) -> bool:
         if callable(self.local_approval_only):
@@ -91,7 +101,9 @@ class Registry:
         return deco
 
     def schemas(self) -> list[dict]:
-        return [t.openai_schema() for t in self.tools.values()]
+        """Tools offered to the AI: only those whose module/integration is currently available."""
+        # snapshot first: module/extension threads may add or remove tools while availability is being checked
+        return [t.openai_schema() for t in list(self.tools.values()) if t.is_available()[0]]
 
     # ---- execution -------------------------------------------------------------
     def execute(self, name: str, args: dict | None, principal: Principal = SYSTEM,
@@ -101,6 +113,10 @@ class Registry:
         tool = self.tools.get(name)
         if tool is None:
             return {"ok": False, "error": f"Unknown tool '{name}'"}
+        ok, why = tool.is_available()
+        if not ok:
+            audit(principal, name, args, "unavailable", why, tool.agent, None)
+            return {"ok": False, "unavailable": True, "error": why}
         missing = [r for r in tool.parameters.get("required", []) if r not in args]
         if missing:
             return {"ok": False, "error": f"Missing required arguments: {', '.join(missing)}"}

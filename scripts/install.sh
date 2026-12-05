@@ -45,9 +45,7 @@ if [ $DESKTOP = 1 ] && command -v npm >/dev/null; then
      && npm rebuild electron --silent >/dev/null && npx electron --version >/dev/null) && c_ok "Desktop app ready" \
      || c_warn "Desktop app could not be installed (web app still works at $URL)"
   mkdir -p "$HOME/.local/share/applications"
-  sed "s|@JARVIS_DIR@|$JARVIS_DIR|g" scripts/jarvis.desktop > "$HOME/.local/share/applications/jarvis.desktop"
-  chmod +x "$HOME/.local/share/applications/jarvis.desktop"
-  command -v update-desktop-database >/dev/null && update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+  bash scripts/desktop-shortcuts.sh   # menu entry, desktop icon, open at login (undo: --remove)
   c_ok "Launcher installed (applications menu → JARVIS)"
 fi
 

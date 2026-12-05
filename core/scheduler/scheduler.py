@@ -141,6 +141,18 @@ class Scheduler:
                                ref=e["id"], outcome="disabled")
                 notify("Extension disabled", f"{e['name']} failed its integrity check and was disabled.",
                        level="warning", category="security")
+        try:
+            from modules import manager as modmgr
+            for problem in modmgr.watch():
+                history.record("bug", f"Module stopped working: {problem}", ref="modules", outcome="unavailable")
+                notify("Module unavailable", problem, level="warning", category="system")
+            if self._every("module_updates", 24 * 3600):
+                ups = [u for u in modmgr.check_updates() if u["update_available"]]
+                if ups:
+                    notify("Module updates available", ", ".join(f"{u['id']} {u['installed']} → {u['latest']}" for u in ups),
+                           level="info", category="updates")
+        except Exception as exc:
+            log.warning("module watch failed: %s", exc)
         capabilities.discover()
 
     def _maintenance(self) -> None:

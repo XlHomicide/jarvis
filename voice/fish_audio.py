@@ -1,8 +1,7 @@
-"""Fish Audio integration – text-to-speech and speech recognition.
+"""JARVIS voice I/O: speech output (Kokoro, exclusively) and speech recognition (Fish Audio / OpenAI / Whisper).
 
-API (docs.fish.audio):
-  POST https://api.fish.audio/v1/tts   JSON  {text, reference_id, format, latency, prosody{speed,volume}}
-                                       header  model: s1 | s2-pro | s3-pro ...
+Speech output: ``synthesize()`` → the local Kokoro module, JARVIS's only TTS engine (no fallback engines).
+Speech recognition (Fish Audio API, docs.fish.audio):
   POST https://api.fish.audio/v1/asr   multipart {audio, language, ignore_timestamps}
                                        header  model: transcribe-2-pro
 """
@@ -41,34 +40,69 @@ def configured() -> bool:
     return bool(config.get("fish_api_key"))
 
 
+# ---------------------------------------------------------------- speech output: Kokoro only
+# Kokoro (local, module "kokoro") is JARVIS's one and only text-to-speech engine. There is deliberately no fallback
+# to Fish Audio or any other engine: if Kokoro cannot speak, the error is reported so JARVIS never changes voice.
+# (Fish Audio is still used for speech *recognition* – see transcribe() below.)
+class SpeechUnavailable(RuntimeError):
+    pass
+
+
+def tts_provider() -> str:
+    return "kokoro"
+
+
+def _kokoro_module():
+    from modules import manager
+    ok, why = manager.available("kokoro")
+    if not ok:
+        raise SpeechUnavailable(f"Kokoro voice unavailable: {why}")
+    return manager.get("kokoro")
+
+
+def tts_available() -> bool:
+    """Can JARVIS speak right now (Kokoro operational)?"""
+    try:
+        _kokoro_module()
+        return True
+    except Exception:
+        return False
+
+
+last_engine: dict = {"engine": "kokoro", "voice": None, "error": None}
+
+
 def synthesize(text: str, fmt: str = "mp3", speed: float | None = None, volume_db: float | None = None,
                voice_id: str | None = None) -> Path:
-    """Generate speech and return the cached audio file path."""
+    """Speech for ``text`` with JARVIS's Kokoro voice; returns the cached audio file path.
+
+    The single path every spoken reply, briefing, reminder, agent announcement and call uses. Raises
+    SpeechUnavailable if Kokoro is not operational or fails – never switches to another engine or voice.
+    ``volume_db``/``voice_id`` are accepted for compatibility and ignored (the voice is the Kokoro setting)."""
+    mod = _kokoro_module()
+    try:
+        path = kokoro_synthesize(text, fmt=fmt, speed=speed, mod=mod)
+    except Exception as exc:
+        last_engine.update(error=f"{type(exc).__name__}: {exc}")
+        raise SpeechUnavailable(f"Kokoro speech failed: {exc}") from exc
+    last_engine.update(engine="kokoro", voice=mod.cfg("voice"), error=None)
+    return path
+
+
+def kokoro_synthesize(text: str, fmt: str = "mp3", speed: float | None = None, voice: str | None = None, mod=None) -> Path:
+    """Kokoro speech for ``text`` (cached by content+voice+speed). ``voice`` overrides only for previews."""
+    if mod is None:
+        mod = _kokoro_module()
     text = text.strip()
     if not text:
         raise ValueError("Nothing to say")
+    voice = voice or mod.cfg("voice")
     speed = float(speed if speed is not None else kv.get("voice_speed", 1.0))
-    volume = float(volume_db if volume_db is not None else (float(kv.get("voice_volume", 1.0)) - 1.0) * 10)
-    voice = voice_id or config.get("fish_voice_id")
-    model = config.settings.fish_tts_model or "s2.1-pro-free"
-    digest = hashlib.sha256(f"{text}|{voice}|{speed}|{volume}|{model}|{fmt}".encode()).hexdigest()[:24]
+    digest = hashlib.sha256(f"kokoro|{text}|{voice}|{speed}|{fmt}".encode()).hexdigest()[:24]
     out = settings.audio_dir / f"tts-{digest}.{fmt}"
     if out.exists() and out.stat().st_size > 0:
         return out
-    body: dict = {"text": text[:4000], "format": fmt, "latency": "balanced",
-                  "prosody": {"speed": max(0.5, min(2.0, speed)), "volume": volume}}
-    if voice:
-        body["reference_id"] = voice
-    with httpx.stream("POST", f"{API}/tts", json=body, timeout=120,
-                      headers={"Authorization": f"Bearer {_key()}", "model": model}) as r:
-        if r.status_code != 200:
-            r.read()
-            raise RuntimeError(f"Fish Audio TTS failed ({r.status_code}): {r.text[:300]}")
-        tmp = out.with_suffix(".part")
-        with open(tmp, "wb") as fh:
-            for chunk in r.iter_bytes():
-                fh.write(chunk)
-        tmp.rename(out)
+    mod.synthesize(text[:5000], out, voice=voice, speed=max(0.5, min(2.0, speed)), fmt=fmt)
     _prune_cache()
     return out
 
@@ -81,6 +115,16 @@ def transcribe(audio: bytes, filename: str = "speech.webm", language: str | None
     API credit: HTTP 402) fall back to OpenAI transcription."""
     global _fish_asr_unavailable_until
     fish_error = None
+    from backend.services import kv
+    if kv.get("stt_provider", "auto") == "whisper":
+        try:
+            from modules import manager
+            ok, why = manager.available("whisper")
+            if ok:
+                return manager.get("whisper").transcribe(audio, language)
+            fish_error = f"Whisper (local) unavailable: {why}"
+        except Exception as exc:
+            fish_error = f"Whisper (local) failed: {exc}"
     if configured() and time.time() > _fish_asr_unavailable_until:
         files = {"audio": (filename, audio, "application/octet-stream")}
         data = {"ignore_timestamps": "true"}
@@ -92,7 +136,7 @@ def transcribe(audio: bytes, filename: str = "speech.webm", language: str | None
             j = r.json()
             return {"text": (j.get("text") or "").strip(), "duration": j.get("duration"),
                     "language": j.get("language_code"), "provider": "fish-audio"}
-        fish_error = f"Fish Audio ASR {r.status_code}: {r.text[:200]}"
+        fish_error = ((fish_error + "; ") if fish_error else "") + f"Fish Audio ASR {r.status_code}: {r.text[:200]}"
         if r.status_code in (401, 402, 403):
             _fish_asr_unavailable_until = time.time() + 3600  # don't hammer a key without ASR credit
     try:
@@ -154,8 +198,11 @@ speaker = Speaker()
 
 def speak_anywhere(text: str) -> dict:
     """Speak through connected GUI clients if any; otherwise through the local speakers."""
-    if not configured():
-        return {"spoken": False, "reason": "Fish Audio not configured"}
+    if not tts_available():
+        try:
+            _kokoro_module()
+        except Exception as exc:
+            return {"spoken": False, "reason": str(exc)}
     if bus.client_count:
         path = synthesize(text)
         bus.publish("voice.play", {"text": text, "url": f"/api/voice/audio/{path.name}", "ts": time.time()})

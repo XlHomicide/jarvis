@@ -30,10 +30,12 @@ DEFAULTS: dict[str, Any] = {
     "alert_mem": 92,
     "alert_disk": 92,
     "auto_check_updates": True,
-    "update_channel": "main",
-    "project_dirs": ["~/JARVIS"],
+    "update_channel": "stable",
+    "project_dirs": ["~/Desktop/JARVIS"],
     "downloads_dir": "~/Downloads",
     "allowed_roots": ["~"],
+    "ai_provider": "openai",        # openai (primary) | ollama (optional local provider)
+    "stt_provider": "auto",         # auto (Fish Audio → OpenAI) | whisper (local first, then auto)
 }
 
 

@@ -1,0 +1,120 @@
+"""PS4 tool modules: optional, honest status, no sudo, no pulling over the owner's work, verified launch."""
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import modules  # noqa: F401
+from core.orchestration.registry import registry
+from modules import manager, ps4_tools
+from modules.base import ModuleError
+
+
+@pytest.fixture(params=["bo2-injector", "arise-rtm"])
+def mod(request):
+    return manager.get(request.param)
+
+
+def test_registered_and_disabled_by_default(mod, monkeypatch):
+    from backend.services import kv
+    monkeypatch.setattr(kv, "get", lambda k, d=None: None if k.endswith(".enabled") else d)
+    assert mod.enabled is False
+    ok, why = manager.available(mod.id)
+    assert not ok and "disabled" in why
+    assert registry.tools[mod.launch_tool].is_available()[0] is False
+
+
+def test_no_ai_tool_touches_the_console():
+    names = [n for n, t in registry.tools.items() if t.agent == "ps4_tools"]
+    assert sorted(names) == ["open_arise_rtm", "open_bo2_injector"]
+
+
+def test_shell_mentioning_the_tool_is_not_counted_as_open(mod):
+    marker = f"{mod.path()}/publish/AriseOutfitRtm.Gui -m bo2inject"
+    p = subprocess.Popen(["sleep", "5", marker])
+    try:
+        assert p.pid not in mod.running_pids()
+    finally:
+        p.kill(); p.wait()
+
+
+def test_bo2_install_never_runs_sudo(monkeypatch):
+    monkeypatch.setattr(ps4_tools, "_missing_debs", lambda pkgs: ["libxcb-cursor0"])
+    calls = []
+    monkeypatch.setattr(ps4_tools, "run_logged", lambda argv, *a, **k: calls.append(argv))
+    with pytest.raises(ModuleError, match="sudo apt-get install -y libxcb-cursor0"):
+        ps4_tools.bo2.install(lambda m: None)
+    assert calls == []
+    assert ps4_tools.bo2.install_plan()["needs_sudo"] is True
+
+
+def _repo(tmp_path):
+    r = tmp_path / "repo"
+    r.mkdir()
+    for cmd in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
+        subprocess.run(["git", "-C", str(r), *cmd], check=True)
+    (r / "a.txt").write_text("1")
+    subprocess.run(["git", "-C", str(r), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(r), "commit", "-qm", "init"], check=True)
+    return r
+
+
+@pytest.mark.parametrize("m", [ps4_tools.bo2, ps4_tools.arise])
+def test_update_refuses_uncommitted_changes(m, tmp_path, monkeypatch):
+    r = _repo(tmp_path)
+    (r / "a.txt").write_text("my unsaved work")
+    monkeypatch.setattr(type(m), "path", lambda self: r)
+    with pytest.raises(ModuleError, match="uncommitted changes"):
+        m.update(lambda x: None)
+    assert (r / "a.txt").read_text() == "my unsaved work"
+
+
+def _fake_app(tmp_path, monkeypatch, script):
+    d = tmp_path / "app"
+    d.mkdir()
+    (d / "run.sh").write_text(f"#!/bin/sh\n{script}\n")
+    (d / "run.sh").chmod(0o755)
+    m = ps4_tools.bo2
+    monkeypatch.setattr(type(m), "path", lambda self: d)
+    monkeypatch.setattr(type(m), "check_installed", lambda self: (True, "ok"))
+    monkeypatch.setattr(ps4_tools, "MODULES_DIR", tmp_path / "mods")
+    return m
+
+
+def test_launch_verifies_the_app_is_running(tmp_path, monkeypatch):
+    m = _fake_app(tmp_path, monkeypatch, "exec sleep 30")
+    monkeypatch.setattr(type(m), "running_pids", lambda self: [])
+    monkeypatch.setattr(type(m), "window_title", lambda self: "BO2 PS4 Injector")
+    res = m.launch()
+    try:
+        assert res["started"] is True and res["window_shown"] is True
+        assert Path(f"/proc/{res['pid']}").exists()
+    finally:
+        subprocess.run(["kill", str(res["pid"])])
+
+
+def test_launch_without_window_is_not_reported_as_shown(tmp_path, monkeypatch):
+    m = _fake_app(tmp_path, monkeypatch, "exec sleep 60")
+    monkeypatch.setattr(type(m), "running_pids", lambda self: [])
+    monkeypatch.setattr(type(m), "window_title", lambda self: None)
+    monkeypatch.setattr(ps4_tools.time, "time", iter(range(0, 1000, 30)).__next__)   # skip the 20 s wait
+    monkeypatch.setattr(ps4_tools.time, "sleep", lambda s: None)
+    res = m.launch()
+    try:
+        assert res["started"] is True and res["window_shown"] is False and "not appeared yet" in res["note"]
+    finally:
+        subprocess.run(["kill", str(res["pid"])])
+
+
+def test_launch_reports_a_crash_instead_of_success(tmp_path, monkeypatch):
+    m = _fake_app(tmp_path, monkeypatch, "echo 'qt.qpa.plugin: could not load xcb' >&2; exit 1")
+    monkeypatch.setattr(type(m), "running_pids", lambda self: [])
+    with pytest.raises(ModuleError, match="exited at once.*could not load xcb"):
+        m.launch()
+
+
+def test_launch_does_not_open_twice(tmp_path, monkeypatch):
+    m = _fake_app(tmp_path, monkeypatch, "exec sleep 30")
+    monkeypatch.setattr(type(m), "running_pids", lambda self: [4242])
+    assert m.launch() == {"opened": False, "already_open": True, "pids": [4242]}

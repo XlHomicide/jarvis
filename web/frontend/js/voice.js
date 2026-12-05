@@ -2,8 +2,10 @@
 // continuous conversation and interruptible speech playback.
 //
 // Speech → text runs on the JARVIS core (Fish Audio ASR, OpenAI fallback).
-// Text → speech is Fish Audio. Wake-word mode listens for speech segments and only
-// acts when the transcript starts with the wake word ("jarvis").
+// Text → speech is Kokoro only. Replies are spoken *while they stream*: the core sends one
+// "voice.segment" per sentence; this player fetches each as soon as it is ready and plays them
+// in order, back to back. Stop / barge-in / a new message drop everything not yet spoken.
+// Wake-word mode listens for speech segments and only acts when the transcript starts with the wake word.
 import { api, bus, authToken } from "./api.js";
 
 const SILENCE_MS = 1100, MIN_SPEECH_MS = 350, MAX_UTTERANCE_MS = 20000;
@@ -12,8 +14,9 @@ class Voice {
   constructor() {
     this.state = "idle";            // idle | listening | wake | thinking | speaking
     this.audio = new Audio();
-    this.audio.onended = () => this._afterSpeak();
-    this.queue = [];
+    this.audio.onended = () => this._next();
+    this.audio.onerror = () => this._next();
+    this.sp = null;                 // streamed speech: {id, segs: Map(seq→{url|blob}), next, final, count, t0, marks}
     this.stream = null; this.ctx = null; this.analyser = null;
     this.mode = null;               // "push" | "wake"
     this.deviceId = localStorage.getItem("jarvis_mic") || "";
@@ -144,21 +147,90 @@ class Voice {
   }
 
   // ---------------------------------------------------------------- speech output
+  // Start a streamed reply: returns the id to send with /api/chat {speak: true, speech_id}.
+  beginSpeech() {
+    this._dropSpeech();
+    const id = "s" + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+    this.sp = { id, segs: new Map(), next: 0, final: false, count: null, t0: performance.now(), marks: [], playing: false };
+    this._unlock();
+    return id;
+  }
+  // The core reported it cannot speak (Kokoro down): show why, never another voice.
+  speechFailed(id, error) {
+    if (this.sp?.id !== id) return;
+    this._dropSpeech();
+    bus.emit("toast", { title: "Kokoro could not speak", body: error || "unknown error", level: "error" });
+    if (this.state === "speaking") this._afterSpeak();
+  }
+  _segment(d) {
+    const sp = this.sp;
+    if (!sp || d.stream_id !== sp.id) return;
+    if (d.cancelled) { this._dropSpeech(); if (this.state === "speaking") this._afterSpeak(); return; }
+    if (d.error) { this.speechFailed(sp.id, d.error); return; }
+    if (d.final) { sp.final = true; sp.count = d.count; sp.server = d.metrics; this._maybeDone(); return; }
+    const seg = { seq: d.seq, text: d.text, arrived: performance.now() };
+    sp.segs.set(d.seq, seg);
+    // fetch at once so playback of the next sentence starts without a network gap
+    seg.ready = fetch(`${d.url}?token=${encodeURIComponent(authToken())}`)
+      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`segment ${r.status}`))))
+      .then((b) => { seg.blobUrl = URL.createObjectURL(b); })
+      .catch(() => { seg.failed = true; });
+    if (!sp.playing) this._next();
+  }
+  async _next() {
+    const sp = this.sp;
+    if (!sp) { if (this.state === "speaking") this._afterSpeak(); return; }
+    const seg = sp.segs.get(sp.next);
+    if (!seg) { sp.playing = false; this._maybeDone(); return; }   // next sentence not generated yet
+    sp.playing = true;
+    await seg.ready;
+    if (this.sp !== sp) return;                                    // interrupted meanwhile
+    sp.next += 1;
+    if (seg.failed || !seg.blobUrl) { this._next(); return; }
+    sp.marks.push({ seq: seg.seq, arrived: seg.arrived - sp.t0, started: performance.now() - sp.t0, chars: seg.text.length });
+    if (this.state !== "speaking") this.set("speaking");
+    bus.emit("voice.speaking", { seq: seg.seq, text: seg.text });
+    this.audio.src = seg.blobUrl;
+    this.audio.play().catch(() => this._next());
+    sp.segs.delete(seg.seq);
+    setTimeout(() => URL.revokeObjectURL(seg.blobUrl), 120000);
+  }
+  _maybeDone() {
+    const sp = this.sp;
+    if (!sp || sp.playing || !sp.final || sp.next < sp.count) return;
+    window.__lastSpeech = { id: sp.id, marks: sp.marks, server: sp.server };   // timing for diagnostics/tests
+    bus.emit("voice.speech_done", window.__lastSpeech);
+    this.sp = null;
+    if (this.state === "speaking") this._afterSpeak();
+  }
+  _dropSpeech() {
+    if (this.sp) for (const s of this.sp.segs.values()) s.blobUrl && URL.revokeObjectURL(s.blobUrl);
+    this.sp = null;
+    if (!this.audio.paused) { this.audio.pause(); this.audio.currentTime = 0; }
+  }
+  // iOS Safari only lets an <audio> element play after a user gesture: prime it while we still have one.
+  _unlock() {
+    if (this._unlocked) return;
+    this._unlocked = true;
+    try { this.audio.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA="; this.audio.play().catch(() => { this._unlocked = false; }); } catch { this._unlocked = false; }
+  }
+  // Speak any text (replay button, wake-word "Yes?"): streamed too, so the first sentence starts quickly.
   async say(text) {
     if (!text) return;
-    try {
-      const { url } = await api("/api/voice/speak", { method: "POST", body: { text } });
-      this.play(url);
-    } catch (e) { bus.emit("toast", { title: "Speech unavailable", body: e.message, level: "warning" }); this._afterSpeak(); }
+    const id = this.beginSpeech();
+    try { await api("/api/voice/speak_stream", { method: "POST", body: { text, speech_id: id } }); }
+    catch (e) { this.speechFailed(id, e.message); }
   }
+  // Play one finished audio file (voice preview, briefings broadcast by the core).
   play(url) {
+    this._dropSpeech();
     const sep = url.includes("?") ? "&" : "?";
     this.audio.src = `${url}${sep}token=${encodeURIComponent(authToken())}`;
     this.set("speaking");
     this.audio.play().catch(() => this._afterSpeak());
   }
   interrupt() {
-    if (!this.audio.paused) { this.audio.pause(); this.audio.currentTime = 0; }
+    this._dropSpeech();
     api("/api/voice/stop", { method: "POST", body: {} }).catch(() => {});
     this._afterSpeak();
   }
@@ -176,3 +248,4 @@ class Voice {
 export const voice = new Voice();
 bus.on("voice.play", (d) => { if (document.visibilityState === "visible" && localStorage.getItem("jarvis_autoplay") !== "0") voice.play(d.url); });
 bus.on("voice.stop", () => { if (!voice.audio.paused) voice.audio.pause(); });
+bus.on("voice.segment", (d) => voice._segment(d));

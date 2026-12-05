@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from datetime import datetime
@@ -46,12 +47,56 @@ def model() -> str:
     return config.get("openai_model") or "gpt-4.1-mini"
 
 
-def record_usage(usage: Any, model_name: str, purpose: str) -> None:
+# ---------------------------------------------------------------- provider (OpenAI primary, Ollama optional)
+LOCAL_TOOL_BUDGET = 24
+_ollama_cache: tuple[str, OpenAI] | None = None
+
+
+def provider() -> str:
+    from backend.services import kv
+    return kv.get("ai_provider", "openai")
+
+
+def _ollama() -> tuple[OpenAI, str]:
+    """Ollama's OpenAI-compatible endpoint, when the Ollama module is enabled and operational."""
+    global _ollama_cache
+    from modules import manager
+    ok, why = manager.available("ollama")
+    if not ok:
+        raise AINotConfigured(why)
+    url = manager.get("ollama").url() + "/v1"
+    if _ollama_cache is None or _ollama_cache[0] != url:
+        _ollama_cache = (url, OpenAI(base_url=url, api_key="ollama", timeout=600, max_retries=0))
+    return _ollama_cache[1], manager.get("ollama").cfg("model")
+
+
+def chat_backend() -> tuple[OpenAI, str, str]:
+    """Client, model and provider name for conversations. Development/evolution always use OpenAI (client())."""
+    if provider() == "ollama":
+        c, m = _ollama()
+        return c, m, "ollama"
+    return client(), model(), "openai"
+
+
+def select_tools(tools: list[dict], text: str, budget: int = LOCAL_TOOL_BUDGET) -> list[dict]:
+    """Small local models cannot handle 150 tool schemas: keep the most relevant ones for this request."""
+    words = {w for w in re.findall(r"[a-z0-9]{3,}", text.lower())}
+    core = {"remember", "get_time", "system_status", "web_search"}
+
+    def score(t):
+        f = t["function"]
+        hay = (f["name"].replace("_", " ") + " " + f["description"]).lower()
+        return (5 if f["name"] in core else 0) + sum(3 if w in f["name"] else 1 for w in words if w in hay)
+    ranked = sorted(tools, key=score, reverse=True)
+    return [t for t in ranked[:budget] if score(t) > 0] or ranked[:8]
+
+
+def record_usage(usage: Any, model_name: str, purpose: str, provider_name: str = "openai") -> None:
     if not usage:
         return
     pt = getattr(usage, "prompt_tokens", None) or getattr(usage, "input_tokens", 0) or 0
     ct = getattr(usage, "completion_tokens", None) or getattr(usage, "output_tokens", 0) or 0
-    db.insert("api_usage", provider="openai", model=model_name, prompt_tokens=pt, completion_tokens=ct,
+    db.insert("api_usage", provider=provider_name, model=model_name, prompt_tokens=pt, completion_tokens=ct,
               purpose=purpose, created_at=now())
 
 
@@ -102,6 +147,50 @@ def history(cid: int, limit: int = HISTORY_LIMIT) -> list[dict]:
 
 
 # ---------------------------------------------------------------- prompt
+def capability_status() -> str:
+    """What actually works right now, from real checks (cached module health, configured keys) – so the AI never
+    claims a capability or action that is not there. Never triggers new (slow) health checks itself."""
+    from core import config as _cfg
+    lines = []
+    try:
+        from voice import fish_audio
+        from modules import manager
+        k = manager._health.get("kokoro") or {}
+        lines.append(f"- Spoken voice (Kokoro): {'working' if k.get('operational') else ('NOT working: ' + str(k['status'])) if k else 'status not checked yet'}")
+        lines.append(f"- Speech recognition (Fish Audio): {'key configured' if fish_audio.configured() else 'not configured'}"
+                     f"{'; OpenAI transcription fallback configured' if _cfg.get('openai_api_key') else ''}")
+    except Exception:
+        pass
+    tw = all(_cfg.get(x) for x in ("twilio_account_sid", "twilio_auth_token", "twilio_from_number"))
+    pub = bool(_cfg.settings.public_base_url)
+    if not pub:
+        try:
+            from backend.services import kv as _kv
+            pub = bool(_kv.get("public_url", ""))
+        except Exception:
+            pass
+    lines.append(f"- Phone calls (Twilio): {'configured' if tw and pub else 'NOT available (' + ('no Twilio credentials' if not tw else 'no public URL for the Kokoro voice') + ')'}")
+    lines.append(f"- Email (IMAP): {'configured' if _cfg.get('imap_host') and _cfg.get('imap_user') else 'not configured'}")
+    try:
+        from modules import manager
+        for mid, m in list(manager.modules.items()):
+            if mid == "kokoro":
+                continue
+            h = manager._health.get(mid) or {}
+            if not m.enabled:
+                state = "disabled"
+            elif h.get("operational"):
+                state = "working"
+            elif not h:
+                state = "enabled, status not checked yet (do not claim it works)"
+            else:
+                state = f"enabled but NOT working ({h.get('status')})"
+            lines.append(f"- {m.name} module: {state}")
+    except Exception:
+        pass
+    return "\n".join(lines)
+
+
 def system_prompt(user_text: str = "") -> str:
     from backend.services import kv
     from memory.store import relevant_memories
@@ -109,6 +198,13 @@ def system_prompt(user_text: str = "") -> str:
     name = s.get("user_name") or "sir"
     mems = relevant_memories(user_text, limit=15)
     mem_text = "\n".join(f"- [{m['kind']}] {m['content']}" for m in mems) or "- (none yet)"
+    try:
+        from modules import manager
+        learned = manager.get("mem0").prompt_context(user_text)
+    except Exception:
+        learned = ""
+    if learned:
+        mem_text += "\n\nLearned memories (Mem0, relevant to this request):\n" + learned
     return f"""You are {s.get('assistant_name', 'JARVIS')}, a personal AI assistant running on the owner's Kali Linux computer.
 You are one unified system: the desktop app, the web/iPhone app, phone calls and the background core all share you, your memory and your tools.
 Current local time: {datetime.now().strftime('%A %d %B %Y, %H:%M')}. Owner: {name}. Location: {s.get('location_name')}.
@@ -123,6 +219,16 @@ Behaviour:
 - Prefer reversible operations (recycle bin) over permanent deletion.
 - When the owner states a lasting preference, instruction or fact about themselves or their projects, save it with the remember tool.
 
+Honesty (strict):
+- Only say you did, changed, fixed, installed or sent something when a tool result in this conversation shows it succeeded. If you have not called a tool, say what you *would* do or ask – never describe it as done.
+- A tool result with pending_approval means NOT done yet; ok:false means it failed – report the error, never success.
+- Only claim capabilities listed as working below. For anything disabled, not configured or not working, say so and point to JARVIS → Modules or Settings. Do not invent setup steps, accounts or features JARVIS does not have.
+- Before proposing a code fix, read the code and confirm the cause; if you are not sure, say it is a hypothesis.
+- Approvals: ordinary approvals work from any signed-in device (desktop or iPhone). Root/sensitive actions can only be approved on the desktop app, by design – this cannot be changed from chat.
+
+Current capability status (live checks):
+{capability_status()}
+
 Long-term memory (relevant entries):
 {mem_text}
 """
@@ -130,55 +236,115 @@ Long-term memory (relevant entries):
 
 # ---------------------------------------------------------------- main loop
 def chat(text: str, principal: Principal, conversation_id: int | None = None, source: str | None = None,
-         voice: bool = False) -> dict:
+         voice: bool = False, speech=None) -> dict:
+    """``speech``: an optional voice.streaming.SpeechStream – the reply is spoken sentence by sentence as it streams."""
     source = source or principal.client
     cid = conversation_id or latest_conversation(source)
     store_message(cid, "user", text, source)
     bus.publish("chat.thinking", {"conversation_id": cid, "state": "start"})
     actions: list[dict] = []
+    if speech is not None:
+        speech.cid = cid
     try:
-        reply = _run_loop(cid, text, principal, source, actions, voice)
+        reply = _run_loop(cid, text, principal, source, actions, voice, speech)
     except AINotConfigured as exc:
-        reply = f"I can't think without my OpenAI connection: {exc}"
+        reply = f"I can't think without my AI connection ({provider()}): {exc}"
     except Exception as exc:  # surface API errors to the user honestly
-        reply = f"I hit an error talking to OpenAI: {type(exc).__name__}: {exc}"
+        logging.getLogger("jarvis.engine").exception("chat failed")   # full traceback in the log, not just the message
+        reply = f"I hit an error talking to {'Ollama' if provider() == 'ollama' else 'OpenAI'}: {type(exc).__name__}: {exc}"
+    else:
+        try:
+            from modules import manager
+            manager.get("mem0").capture(text, reply)
+        except Exception:
+            pass
     finally:
         bus.publish("chat.thinking", {"conversation_id": cid, "state": "end"})
+    if speech is not None:
+        if not speech.fed:                 # non-streamed reply (error text, tool limit, local model): speak it whole
+            speech.feed(reply)
+        speech.finish()
     msg = store_message(cid, "assistant", reply, "jarvis")
     _maybe_title(cid, text)
     return {"conversation_id": cid, "reply": reply, "message": msg, "actions": actions}
 
 
-def _run_loop(cid: int, text: str, principal: Principal, source: str, actions: list, voice: bool) -> str:
-    c = client()
-    m = model()
+def _stream_round(c, m, prov, messages, tools, cid, speech):
+    """One streamed completion: publishes text deltas (chat.delta) and feeds speech as the words arrive.
+    Returns (content, tool_calls as plain dicts)."""
+    stream = c.chat.completions.create(model=m, messages=messages, tools=tools, tool_choice="auto", stream=True,
+                                       stream_options={"include_usage": True})
+    parts: list[str] = []
+    calls: dict[int, dict] = {}
+    for chunk in stream:
+        if getattr(chunk, "usage", None):
+            record_usage(chunk.usage, m, "chat", prov)
+        if not chunk.choices:
+            continue
+        d = chunk.choices[0].delta
+        for tc in (d.tool_calls or []):
+            slot = calls.setdefault(tc.index, {"id": None, "name": "", "arguments": ""})
+            if tc.id:
+                slot["id"] = tc.id
+            if tc.function and tc.function.name:
+                slot["name"] += tc.function.name
+            if tc.function and tc.function.arguments:
+                slot["arguments"] += tc.function.arguments
+        if d.content:
+            parts.append(d.content)
+            if not calls:                  # text of a tool-calling round is not the answer: not shown or spoken
+                bus.publish("chat.delta", {"conversation_id": cid, "text": d.content})
+                if speech is not None:
+                    speech.feed(d.content)
+    if calls:
+        bus.publish("chat.delta", {"conversation_id": cid, "reset": True})
+        if speech is not None:
+            speech.reset()
+    return "".join(parts), [calls[i] for i in sorted(calls)]
+
+
+def _run_loop(cid: int, text: str, principal: Principal, source: str, actions: list, voice: bool,
+              speech=None) -> str:
+    c, m, prov = chat_backend()
     sys = system_prompt(text)
     if voice:
         sys += "\nThis reply will be spoken aloud: keep it short, natural, no markdown or lists."
     tools = registry.schemas()
+    if prov == "ollama":
+        tools = select_tools(tools, text)
+        sys += "\nYou are running on a local model via Ollama. Only call a tool when it is clearly needed."
+    streaming = prov == "openai"           # Ollama: one request per round (its streamed tool calls are unreliable)
     for _ in range(MAX_TOOL_ROUNDS):
         messages = [{"role": "system", "content": sys}, *history(cid)]
-        resp = c.chat.completions.create(model=m, messages=messages, tools=tools, tool_choice="auto")
-        record_usage(resp.usage, m, "chat")
-        choice = resp.choices[0].message
-        if not choice.tool_calls:
-            return (choice.content or "").strip() or "Done."
-        calls = [{"id": tc.id, "type": "function",
-                  "function": {"name": tc.function.name, "arguments": tc.function.arguments}}
-                 for tc in choice.tool_calls]
-        store_message(cid, "assistant", choice.content, "jarvis", tool_calls=calls, broadcast=False)
-        for tc in choice.tool_calls:
+        if streaming:
+            content, tcs = _stream_round(c, m, prov, messages, tools, cid, speech)
+        else:
+            resp = c.chat.completions.create(model=m, messages=messages, tools=tools, tool_choice="auto")
+            record_usage(resp.usage, m, "chat", prov)
+            choice = resp.choices[0].message
+            content = choice.content or ""
+            tcs = [{"id": tc.id, "name": tc.function.name, "arguments": tc.function.arguments}
+                   for tc in (choice.tool_calls or [])]
+        if not tcs:
+            return content.strip() or "Done."
+        calls = [{"id": tc["id"], "type": "function", "function": {"name": tc["name"], "arguments": tc["arguments"]}}
+                 for tc in tcs]
+        store_message(cid, "assistant", content or None, "jarvis", tool_calls=calls, broadcast=False)
+        for tc in tcs:
             try:
-                args = json.loads(tc.function.arguments or "{}")
+                args = json.loads(tc["arguments"] or "{}")
             except json.JSONDecodeError:
                 args = {}
-            bus.publish("chat.tool", {"conversation_id": cid, "tool": tc.function.name, "args": args})
-            result = registry.execute(tc.function.name, args, principal, cid, tc.id)
-            actions.append({"tool": tc.function.name, "args": args, "ok": result.get("ok"),
+            _t = registry.tools.get(tc["name"])
+            _a = registry.agents.get(_t.agent) if _t else None
+            bus.publish("chat.tool", {"conversation_id": cid, "tool": tc["name"], "args": args,
+                                      "agent": _t.agent if _t else None, "agent_name": _a.name if _a else None})
+            result = registry.execute(tc["name"], args, principal, cid, tc["id"])
+            actions.append({"tool": tc["name"], "args": args, "ok": result.get("ok"),
                             "pending_approval": result.get("pending_approval", False),
                             "approval_id": result.get("approval_id")})
             store_message(cid, "tool", _truncate(json.dumps(result, default=str)), "jarvis",
-                          tool_call_id=tc.id, name=tc.function.name, broadcast=False)
+                          tool_call_id=tc["id"], name=tc["name"], broadcast=False)
     return "I've reached my tool-use limit for this request; here is where things stand. Ask me to continue if needed."
 
 

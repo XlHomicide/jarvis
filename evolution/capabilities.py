@@ -61,15 +61,17 @@ def discover() -> dict:
     ext_tests = {r["target"]: r for r in db.query(
         "SELECT target, passed, MAX(id) AS id FROM test_runs WHERE target_kind='extension' GROUP BY target")}
 
-    for name, tool in registry.tools.items():
+    for name, tool in list(registry.tools.items()):
         ext = tool.extension
         risk = tool.risk if isinstance(tool.risk, str) else "per-call"
         cov = ("extension tests " + ("passed" if ext_tests.get(ext, {}).get("passed") else "missing/failed")) if ext else \
               ("core test-suite" if name in tested else "none")
         cid = f"tool:{name}"
         seen.add(cid)
+        avail, why = tool.is_available()
         _upsert(cid, name=name, kind="tool", description=tool.description, version=VERSION if not ext else None,
-                status="active", dependencies=[f"agent:{tool.agent}"] + ([f"extension:{ext}"] if ext else []),
+                status="active" if avail else "unavailable",
+                dependencies=[f"agent:{tool.agent}"] + ([f"extension:{ext}"] if ext else []) + ([f"module:{tool.module}"] if tool.module else []),
                 permissions=[f"risk:{risk}"] + (["local-approval-only"] if tool.local_approval_only else []),
                 test_coverage=cov, compatibility="linux", source=f"extension:{ext}" if ext else "core", verified_at=now())
 
@@ -112,6 +114,25 @@ def discover() -> dict:
         _upsert(cid, name=key, kind="service", description=desc, version=VERSION, status="active" if ok else "inactive",
                 dependencies=[], permissions=[], test_coverage="core test-suite", compatibility="linux", source="core",
                 limitations=f"sandbox backend: {sandbox.backend()}" if key == "sandbox" else None, verified_at=now())
+
+    try:
+        from modules import manager as _mm
+        mod_tests = {r["target"]: r for r in db.query(
+            "SELECT target, passed, MAX(id) AS id FROM test_runs WHERE target_kind='module' GROUP BY target")}
+        for mid, m in _mm.modules.items():
+            h = _mm.health(mid)
+            cid = f"module:{mid}"
+            seen.add(cid)
+            tr = mod_tests.get(f"module:{mid}")
+            _upsert(cid, name=m.name, kind="module", description=m.description, version=h.get("version"),
+                    status="active" if h["operational"] else h["status"],
+                    dependencies=[m.requirements], permissions=[f.key for f in m.fields if f.desktop_only],
+                    test_coverage=f"integration self-test #{tr['id']} {'passed' if tr['passed'] else 'FAILED'}" if tr else "integration self-test not run",
+                    compatibility="linux", source=m.homepage,
+                    limitations=None if h["operational"] else (h.get("error") or h.get("connected_detail")), verified_at=now())
+    except Exception as exc:  # never let one adapter break discovery
+        import logging
+        logging.getLogger("jarvis.evolution").warning("module discovery failed: %s", exc)
 
     for pkg in ("fastapi", "openai", "httpx", "psutil", "cryptography", "argon2-cffi", "PyJWT", "uvicorn", "pydantic"):
         cid = f"dependency:{pkg}"

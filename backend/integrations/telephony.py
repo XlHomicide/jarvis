@@ -3,8 +3,9 @@
 Flow:
   1. JARVIS creates a call (REST: POST /2010-04-01/Accounts/{sid}/Calls.json) whose
      TwiML webhook is {JARVIS_PUBLIC_URL}/api/telephony/voice/{call_id}.
-  2. The webhook answers with the message (Fish Audio voice via <Play>, falling back
-     to <Say>) followed by <Gather input="speech">.
+  2. The webhook answers with the message in JARVIS's Kokoro voice (<Play> of locally generated audio)
+     followed by <Gather input="speech">. There is no fallback voice: Kokoro is the only TTS engine, so calls
+     need a public URL Twilio can fetch the audio from, and a Kokoro failure ends the call with a notification.
   3. Your spoken reply is posted to /api/telephony/gather/{call_id}; JARVIS sends it
      through the OpenAI engine (same memory/agents) and answers with another <Play>.
 
@@ -18,7 +19,6 @@ import base64
 import hashlib
 import hmac
 import json
-from xml.sax.saxutils import escape
 
 import httpx
 
@@ -46,12 +46,16 @@ class Telephony:
         cid = db.insert("calls", to_number=to, purpose=purpose, status="initiating",
                         transcript=json.dumps([{"role": "jarvis", "text": message}]), created_at=now())
         base = self.public_url()
-        data = {"To": to, "From": config.get("twilio_from_number")}
-        if base:
-            data["Url"] = f"{base}/api/telephony/voice/{cid}"
-            data["StatusCallback"] = f"{base}/api/telephony/status/{cid}"
-        else:  # one-way call: message only, no conversation possible without a public webhook
-            data["Twiml"] = f"<Response><Say voice=\"Polly.Brian\">{escape(message)}</Say></Response>"
+        if not base:  # Twilio must fetch the Kokoro audio; its own voices (<Say>/Polly) are never used
+            db.update("calls", cid, status="failed", updated_at=now())
+            raise RuntimeError("Calls speak with JARVIS's Kokoro voice, which Twilio must fetch from a public URL: "
+                               "set JARVIS_PUBLIC_URL (e.g. Tailscale Funnel). No other voice is used.")
+        from voice import fish_audio
+        if not fish_audio.tts_available():
+            db.update("calls", cid, status="failed", updated_at=now())
+            raise RuntimeError("Kokoro voice is not operational – call not placed (no fallback voice).")
+        data = {"To": to, "From": config.get("twilio_from_number"),
+                "Url": f"{base}/api/telephony/voice/{cid}", "StatusCallback": f"{base}/api/telephony/status/{cid}"}
         sid = config.get("twilio_account_sid")
         r = httpx.post(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json", data=data,
                        auth=self._auth(), timeout=30)
@@ -79,14 +83,19 @@ class Telephony:
         return hmac.compare_digest(digest, signature)
 
     def _speech(self, text: str) -> str:
+        """Kokoro audio for the call. On failure: notify and hang up – never another voice."""
         from voice import fish_audio
-        if fish_audio.configured() and self.public_url():
+        try:
+            path = fish_audio.synthesize(text)
+            return f"<Play>{self.public_url()}/api/telephony/audio/{path.name}</Play>"
+        except Exception as exc:
             try:
-                path = fish_audio.synthesize(text)
-                return f"<Play>{self.public_url()}/api/telephony/audio/{path.name}</Play>"
+                from backend.services.notifications import notify
+                notify("Call voice failed", f"Kokoro could not speak on the call, so it was ended: {exc}",
+                       level="warning", category="telephony")
             except Exception:
                 pass
-        return f"<Say voice=\"Polly.Brian\">{escape(text)}</Say>"
+            return "<Hangup/>"
 
     def twiml_greeting(self, call_id: int) -> str:
         row = db.one("SELECT * FROM calls WHERE id=?", (call_id,))

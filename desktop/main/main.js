@@ -52,7 +52,7 @@ function show() { if (!win) return createWindow(); if (win.isMinimized()) win.re
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1360, height: 880, minWidth: 900, minHeight: 600, backgroundColor: "#05080f", title: "JARVIS", icon: ICON,
+    width: 1360, height: 880, minWidth: 900, minHeight: 600, backgroundColor: "#020915", title: "JARVIS", icon: ICON,
     autoHideMenuBar: true, show: false,
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -64,11 +64,20 @@ function createWindow() {
 }
 
 function offline() {
-  win = new BrowserWindow({ width: 640, height: 360, backgroundColor: "#05080f", title: "JARVIS", icon: ICON, autoHideMenuBar: true });
+  win = new BrowserWindow({ width: 640, height: 360, backgroundColor: "#020915", title: "JARVIS", icon: ICON, autoHideMenuBar: true });
   win.loadURL("data:text/html," + encodeURIComponent(
-    `<body style="background:#05080f;color:#cfefff;font:15px system-ui;padding:40px"><h2>JARVIS core is not running</h2>
-     <p>Start it with <code>~/Desktop/JARVIS/scripts/start.sh</code> or <code>systemctl --user start jarvis-core</code>,
-     then reopen this app. Diagnostics: <code>scripts/diagnostics.sh</code></p></body>`));
+    `<body style="background:#05080f;color:#cfefff;font:15px system-ui;padding:40px"><h2>Waiting for the JARVIS core…</h2>
+     <p>It is not answering yet (normal for a minute or two after login on this machine). This window switches to
+     JARVIS by itself as soon as the core is up.</p>
+     <p>If it never does: <code>systemctl --user status jarvis-core</code> or <code>~/Desktop/JARVIS/scripts/diagnostics.sh</code></p></body>`));
+  // keep checking: at login the core may still be starting; open the real window the moment it answers
+  const poll = setInterval(async () => {
+    if (!(await health())) return;
+    clearInterval(poll);
+    const waiting = win; win = null;
+    createWindow();
+    waiting?.destroy();
+  }, 3000);
 }
 
 ipcMain.on("jarvis:token", (e) => {
