@@ -44,9 +44,10 @@ export async function modules(root) {
       if (await call(() => put("/api/settings", { preferences: { [key]: e.target.value } }), "Saved")) renderPrefs(); else e.target.value = value; } },
       opts.map(([v, l]) => h("option", { value: v, selected: v === value, disabled: v === disabledOpt }, l)));
     set(prefsBox, card("Providers", h("div", { class: "grid g2" },
-      h("div", { class: "col" }, h("b", {}, "AI provider for conversations"),
-        sel("ai_provider", [["openai", "OpenAI (primary)"], ["ollama", `Ollama – local/offline${ollamaOk ? "" : " (not operational)"}`]], s.ai_provider || "openai", ollamaOk ? null : "ollama"),
-        h("div", { class: "muted" }, "Self-development, briefings and the Evolution system always use OpenAI.")),
+      h("div", { class: "col" }, h("b", {}, "AI model for conversations"),
+        h("div", {}, `Ollama is ${ollamaOk ? "running and can be chosen" : "not operational"} as a conversation model.`),
+        h("a", { href: "#/settings", class: "btn sm" }, "Choose in Settings → AI model"),
+        h("div", { class: "muted" }, "Self-development and speech recognition always use OpenAI.")),
       h("div", { class: "col" }, h("b", {}, "Speech recognition"),
         sel("stt_provider", [["auto", "Fish Audio → OpenAI (default)"], ["whisper", `Whisper – local first${whisperOk ? "" : " (not operational)"}`]], s.stt_provider || "auto", whisperOk ? null : "whisper"),
         h("div", { class: "muted" }, "Whisper falls back to the default chain if it fails.")))));

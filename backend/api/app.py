@@ -308,7 +308,7 @@ def create_conversation(p: Principal = Auth):
 
 @app.get("/api/conversations/{cid}/messages")
 def conversation_messages(cid: int, p: Principal = Auth):
-    return db.query("SELECT id, role, content, source, created_at FROM messages WHERE conversation_id=? "
+    return db.query("SELECT id, role, content, source, created_at, model FROM messages WHERE conversation_id=? "
                     "AND role IN ('user','assistant') AND content IS NOT NULL AND content!='' ORDER BY id", (cid,))
 
 
@@ -886,14 +886,24 @@ def settings_put(body: PrefsIn, p: Principal = Auth):
             raise HTTPException(400, f"Unknown setting '{k}'")
         if k == "allowed_roots" and not p.is_local:
             raise HTTPException(403, "allowed_roots can only be changed from the desktop")
+        if k in ("ai_models", "ai_manual_models", "ai_conversation_models", "agent_models", "custom_ai_base_url"):
+            raise HTTPException(400, f"'{k}' is changed through Settings → AI model (/api/ai)")
+        if k == "voice_buffer_s":
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "voice_buffer_s must be a number of seconds")
+            if not 0 <= v <= 10:
+                raise HTTPException(400, "voice_buffer_s must be between 0 and 10 seconds")
+        if k == "ai_effort" and v not in ("low", "medium", "high"):
+            raise HTTPException(400, "ai_effort must be low, medium or high")
         if k == "ai_provider":
-            if v not in ("openai", "ollama"):
-                raise HTTPException(400, "ai_provider must be 'openai' or 'ollama'")
-            if v == "ollama":
-                from modules import manager as _mm
-                ok, why = _mm.available("ollama")
-                if not ok:
-                    raise HTTPException(409, f"Cannot switch to Ollama: {why}")
+            from core.intelligence import providers as _pv
+            if v not in _pv.PROVIDERS:
+                raise HTTPException(400, f"ai_provider must be one of: {', '.join(_pv.PROVIDERS)}")
+            ok, why = _pv.get(v).configured()
+            if not ok:
+                raise HTTPException(409, f"Cannot switch to {_pv.get(v).name}: {why}")
         if k == "stt_provider" and v not in ("auto", "whisper"):
             raise HTTPException(400, "stt_provider must be 'auto' or 'whisper'")
         kv.set(k, v)
@@ -941,7 +951,7 @@ def status(p: Principal = Auth):
                          # calls need Twilio *and* a public URL (Twilio fetches the Kokoro audio from it)
                          "telephony": telephony.configured() and bool(telephony.public_url()),
                          "email": bool(config.get("imap_host") and config.get("imap_user"))},
-        "model": engine.model(),
+        "model": engine.active_model(),
         "provider": engine.provider(),
     }
 
@@ -952,6 +962,8 @@ from backend.api.evolution_routes import router as evolution_router  # noqa: E40
 app.include_router(evolution_router)
 from backend.api.modules_routes import router as modules_router  # noqa: E402
 app.include_router(modules_router)
+from backend.api.ai_routes import router as ai_router  # noqa: E402
+app.include_router(ai_router)
 
 
 # ------------------------------------------------------------------ static web app

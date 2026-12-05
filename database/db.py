@@ -145,6 +145,10 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX idx_dev_history_kind ON dev_history(kind, created_at);
     """,
+    # which provider:model wrote each assistant reply (model switching keeps one shared history)
+    """
+    ALTER TABLE messages ADD COLUMN model TEXT;
+    """,
 ]
 
 

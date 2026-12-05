@@ -157,3 +157,10 @@ main:has(> .cc-view) { padding: 14px 16px; overflow: hidden; }
 }
 @media (max-height: 640px) and (min-width: 821px) { .cc-stage { width: min(34vh, 100%); } }
 @media (prefers-reduced-motion: reduce) { .cc-glow.pulse { animation: none; } }
+/* which AI model wrote a reply; the conversation model switcher */
+.cc-msg .who .model { margin-left: auto; opacity: .7; text-transform: none; }
+.model-pill { max-width: 240px; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 820px) {
+  .model-pill { max-width: 160px; }
+  .cc-chat-head > span:nth-child(2) { display: none; }       /* "CONVERSATION" label: room for the model button */
+}

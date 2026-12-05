@@ -1,4 +1,6 @@
-"""JARVIS intelligence engine – OpenAI is the only AI provider.
+"""JARVIS intelligence engine. The AI model is chosen per conversation from several providers
+(core/intelligence/providers.py: OpenAI by default, Anthropic Claude, Google Gemini, local Ollama, any
+OpenAI-compatible server); the conversation, tools, memory and permissions are the same whichever model answers.
 
 * Conversations are persisted (shared by desktop, web, phone calls).
 * The model sees every agent's tools via OpenAI function calling and the
@@ -47,35 +49,20 @@ def model() -> str:
     return config.get("openai_model") or "gpt-4.1-mini"
 
 
-# ---------------------------------------------------------------- provider (OpenAI primary, Ollama optional)
+# ---------------------------------------------------------------- provider selection (see providers.py)
 LOCAL_TOOL_BUDGET = 24
-_ollama_cache: tuple[str, OpenAI] | None = None
 
 
-def provider() -> str:
-    from backend.services import kv
-    return kv.get("ai_provider", "openai")
+def provider(conversation_id: int | None = None) -> str:
+    from core.intelligence import providers
+    return providers.selection(conversation_id)[0]
 
 
-def _ollama() -> tuple[OpenAI, str]:
-    """Ollama's OpenAI-compatible endpoint, when the Ollama module is enabled and operational."""
-    global _ollama_cache
-    from modules import manager
-    ok, why = manager.available("ollama")
-    if not ok:
-        raise AINotConfigured(why)
-    url = manager.get("ollama").url() + "/v1"
-    if _ollama_cache is None or _ollama_cache[0] != url:
-        _ollama_cache = (url, OpenAI(base_url=url, api_key="ollama", timeout=600, max_retries=0))
-    return _ollama_cache[1], manager.get("ollama").cfg("model")
-
-
-def chat_backend() -> tuple[OpenAI, str, str]:
-    """Client, model and provider name for conversations. Development/evolution always use OpenAI (client())."""
-    if provider() == "ollama":
-        c, m = _ollama()
-        return c, m, "ollama"
-    return client(), model(), "openai"
+def active_model(conversation_id: int | None = None) -> str:
+    """'provider:model' answering this conversation (or new conversations)."""
+    from core.intelligence import providers
+    pid, m = providers.selection(conversation_id)
+    return f"{pid}:{m}"
 
 
 def select_tools(tools: list[dict], text: str, budget: int = LOCAL_TOOL_BUDGET) -> list[dict]:
@@ -114,13 +101,14 @@ def latest_conversation(source: str | None = None) -> int:
 
 
 def store_message(cid: int, role: str, content: str | None, source: str, tool_calls: Any = None,
-                  tool_call_id: str | None = None, name: str | None = None, broadcast: bool = True) -> dict:
+                  tool_call_id: str | None = None, name: str | None = None, broadcast: bool = True,
+                  model: str | None = None) -> dict:
     mid = db.insert("messages", conversation_id=cid, role=role, content=content,
                     tool_calls=json.dumps(tool_calls) if tool_calls else None, tool_call_id=tool_call_id,
-                    name=name, source=source, created_at=now())
+                    name=name, source=source, created_at=now(), model=model)
     db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now(), cid))
     msg = {"id": mid, "conversation_id": cid, "role": role, "content": content, "source": source,
-           "name": name, "created_at": now()}
+           "name": name, "created_at": now(), "model": model}
     if broadcast and role in ("user", "assistant") and content:
         bus.publish("chat.message", msg)
     return msg
@@ -248,13 +236,15 @@ def chat(text: str, principal: Principal, conversation_id: int | None = None, so
     actions: list[dict] = []
     if speech is not None:
         speech.cid = cid
+    from core.intelligence import providers
+    used = active_model(cid)
     try:
         reply = _run_loop(cid, text, principal, source, actions, voice, speech)
-    except AINotConfigured as exc:
-        reply = f"I can't think without my AI connection ({provider()}): {exc}"
+    except (AINotConfigured, providers.ProviderError) as exc:
+        reply = f"I couldn't get an answer from {used}: {exc} I have not switched to another model."
     except Exception as exc:  # surface API errors to the user honestly
-        logging.getLogger("jarvis.engine").exception("chat failed")   # full traceback in the log, not just the message
-        reply = f"I hit an error talking to {'Ollama' if provider() == 'ollama' else 'OpenAI'}: {type(exc).__name__}: {exc}"
+        logging.getLogger("jarvis.engine").error("chat failed (%s): %s", used, providers.redact(f"{type(exc).__name__}: {exc}"))
+        reply = f"I hit an error talking to {used}: {providers.redact(f'{type(exc).__name__}: {exc}')}. I have not switched to another model."
     else:
         try:
             from modules import manager
@@ -267,67 +257,58 @@ def chat(text: str, principal: Principal, conversation_id: int | None = None, so
         if not speech.fed:                 # non-streamed reply (error text, tool limit, local model): speak it whole
             speech.feed(reply)
         speech.finish()
-    msg = store_message(cid, "assistant", reply, "jarvis")
+    msg = store_message(cid, "assistant", reply, "jarvis", model=used)
     _maybe_title(cid, text)
-    return {"conversation_id": cid, "reply": reply, "message": msg, "actions": actions}
+    return {"conversation_id": cid, "reply": reply, "message": msg, "actions": actions, "model": used}
 
 
-def _stream_round(c, m, prov, messages, tools, cid, speech):
-    """One streamed completion: publishes text deltas (chat.delta) and feeds speech as the words arrive.
-    Returns (content, tool_calls as plain dicts)."""
-    stream = c.chat.completions.create(model=m, messages=messages, tools=tools, tool_choice="auto", stream=True,
-                                       stream_options={"include_usage": True})
-    parts: list[str] = []
-    calls: dict[int, dict] = {}
-    for chunk in stream:
-        if getattr(chunk, "usage", None):
-            record_usage(chunk.usage, m, "chat", prov)
-        if not chunk.choices:
-            continue
-        d = chunk.choices[0].delta
-        for tc in (d.tool_calls or []):
-            slot = calls.setdefault(tc.index, {"id": None, "name": "", "arguments": ""})
-            if tc.id:
-                slot["id"] = tc.id
-            if tc.function and tc.function.name:
-                slot["name"] += tc.function.name
-            if tc.function and tc.function.arguments:
-                slot["arguments"] += tc.function.arguments
-        if d.content:
-            parts.append(d.content)
-            if not calls:                  # text of a tool-calling round is not the answer: not shown or spoken
-                bus.publish("chat.delta", {"conversation_id": cid, "text": d.content})
-                if speech is not None:
-                    speech.feed(d.content)
-    if calls:
-        bus.publish("chat.delta", {"conversation_id": cid, "reset": True})
+def _model_round(prov, m: str, messages: list, tools: list, cid: int, speech, native: dict, stream: bool):
+    """One model turn through the selected provider. Streams text deltas (chat.delta) and feeds speech as the words
+    arrive; text of a tool-calling round is not the answer, so it is withdrawn (reset) and never spoken."""
+    state = {"tools": False, "shown": False}
+
+    def on_tools():
+        state["tools"] = True
+
+    def on_text(t: str):
+        if state["tools"]:
+            return
+        state["shown"] = True
+        bus.publish("chat.delta", {"conversation_id": cid, "text": t})
+        if speech is not None:
+            speech.feed(t)
+
+    r = prov.round(m, messages, tools, on_text=on_text if stream else None, on_tools=on_tools, native=native)
+    if r.calls:
+        if state["shown"]:
+            bus.publish("chat.delta", {"conversation_id": cid, "reset": True})
         if speech is not None:
             speech.reset()
-    return "".join(parts), [calls[i] for i in sorted(calls)]
+        if r.native is not None:
+            native[r.calls[0]["id"]] = r.native
+    return r.content, r.calls
 
 
 def _run_loop(cid: int, text: str, principal: Principal, source: str, actions: list, voice: bool,
               speech=None) -> str:
-    c, m, prov = chat_backend()
+    from core.intelligence import providers
+    pid, m = providers.selection(cid)
+    prov = providers.get(pid)
+    prov.require()
+    if not m:
+        raise providers.ProviderError(f"No model chosen for {prov.name} (Settings → AI model).", "model")
     sys = system_prompt(text)
+    sys += f"\nYou are currently running on {prov.name}, model {m}. If asked which model you are, say exactly that."
     if voice:
         sys += "\nThis reply will be spoken aloud: keep it short, natural, no markdown or lists."
     tools = registry.schemas()
-    if prov == "ollama":
+    if pid == "ollama":
         tools = select_tools(tools, text)
         sys += "\nYou are running on a local model via Ollama. Only call a tool when it is clearly needed."
-    streaming = prov == "openai"           # Ollama: one request per round (its streamed tool calls are unreliable)
+    native: dict = {}
     for _ in range(MAX_TOOL_ROUNDS):
         messages = [{"role": "system", "content": sys}, *history(cid)]
-        if streaming:
-            content, tcs = _stream_round(c, m, prov, messages, tools, cid, speech)
-        else:
-            resp = c.chat.completions.create(model=m, messages=messages, tools=tools, tool_choice="auto")
-            record_usage(resp.usage, m, "chat", prov)
-            choice = resp.choices[0].message
-            content = choice.content or ""
-            tcs = [{"id": tc.id, "name": tc.function.name, "arguments": tc.function.arguments}
-                   for tc in (choice.tool_calls or [])]
+        content, tcs = _model_round(prov, m, messages, tools, cid, speech, native, prov.streams_tools)
         if not tcs:
             return content.strip() or "Done."
         calls = [{"id": tc["id"], "type": "function", "function": {"name": tc["name"], "arguments": tc["arguments"]}}
@@ -378,12 +359,10 @@ def post_approval_result(approval: dict, approved: bool, result: dict) -> None:
 
 def complete(prompt: str, purpose: str, system: str | None = None, max_tokens: int = 1200) -> str:
     """One-shot completion used by briefings, summaries and the developer agent."""
-    c = client()
-    m = model()
+    from core.intelligence import providers
+    pid, m = providers.agent_selection("background")      # owner can assign a model to background work
     msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
-    resp = c.chat.completions.create(model=m, messages=msgs, max_completion_tokens=max_tokens)
-    record_usage(resp.usage, m, purpose)
-    return (resp.choices[0].message.content or "").strip()
+    return providers.get(pid).round(m, msgs, [], max_tokens=max_tokens, purpose=purpose).content.strip()
 
 
 def usage_summary(days: int = 30) -> dict:

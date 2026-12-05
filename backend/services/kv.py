@@ -24,6 +24,7 @@ DEFAULTS: dict[str, Any] = {
     "wake_word": "jarvis",
     "voice_speed": 1.0,
     "voice_volume": 1.0,
+    "voice_buffer_s": 0.0,          # seconds of speech audio to have ready before playback starts (0 = immediate)
     "continuous_conversation": True,
     "call_on_critical": False,
     "alert_cpu": 95,
@@ -34,7 +35,13 @@ DEFAULTS: dict[str, Any] = {
     "project_dirs": ["~/Desktop/JARVIS"],
     "downloads_dir": "~/Downloads",
     "allowed_roots": ["~"],
-    "ai_provider": "openai",        # openai (primary) | ollama (optional local provider)
+    "ai_provider": "openai",        # default provider: openai | anthropic | gemini | ollama | custom (providers.py)
+    "ai_models": {},                # provider -> chosen model (else that provider's default)
+    "ai_manual_models": {},         # provider -> model ids the owner typed in (when discovery is unavailable)
+    "ai_conversation_models": {},   # conversation id -> "provider:model" when switched inside a conversation
+    "agent_models": {},             # specialist agent (or "background") -> "provider:model"
+    "ai_effort": "low",             # Claude effort for chat: low (fastest) | medium | high
+    "custom_ai_base_url": "",       # OpenAI-compatible server for the "custom" provider
     "stt_provider": "auto",         # auto (Fish Audio → OpenAI) | whisper (local first, then auto)
 }
 

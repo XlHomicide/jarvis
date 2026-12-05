@@ -25,9 +25,18 @@ class Voice {
     this.wakeWord = "jarvis";
     this.continuous = true;
     this.onTranscript = null;       // set by chat view: async (text) => reply
+    // Playback buffer (Settings → Voice → "Speech buffer"): seconds of audio to have ready before speaking starts,
+    // and again after a sentence arrived late. 0 = start with the first sentence (lowest latency).
+    this.bufferS = 0;
+    this.loadPrefs();
+  }
+  loadPrefs() {
+    api("/api/settings").then((s) => { this.bufferS = Math.max(0, Math.min(10, Number(s.preferences?.voice_buffer_s) || 0)); }).catch(() => {});
   }
 
   set(state) { this.state = state; bus.emit("voice.state", state); }
+  // a spoken reply is in progress: audio still being generated or played
+  busy() { return !!this.sp || this.state === "speaking"; }
 
   async devices() {
     try { await navigator.mediaDevices.getUserMedia({ audio: true }).then((s) => s.getTracks().forEach((t) => t.stop())); } catch {}
@@ -167,7 +176,7 @@ class Voice {
     if (!sp || d.stream_id !== sp.id) return;
     if (d.cancelled) { this._dropSpeech(); if (this.state === "speaking") this._afterSpeak(); return; }
     if (d.error) { this.speechFailed(sp.id, d.error); return; }
-    if (d.final) { sp.final = true; sp.count = d.count; sp.server = d.metrics; this._maybeDone(); return; }
+    if (d.final) { sp.final = true; sp.count = d.count; sp.server = d.metrics; if (!sp.playing) this._next(); return; }
     const seg = { seq: d.seq, text: d.text, arrived: performance.now() };
     sp.segs.set(d.seq, seg);
     // fetch at once so playback of the next sentence starts without a network gap
@@ -181,7 +190,18 @@ class Voice {
     const sp = this.sp;
     if (!sp) { if (this.state === "speaking") this._afterSpeak(); return; }
     const seg = sp.segs.get(sp.next);
-    if (!seg) { sp.playing = false; this._maybeDone(); return; }   // next sentence not generated yet
+    if (!seg) {                                                    // next sentence not generated yet
+      sp.playing = false;
+      if (sp.next > 0 && !sp.final) { sp.underruns = (sp.underruns || 0) + 1; sp.rebuffer = true; }
+      this._maybeDone(); return;
+    }
+    if ((sp.next === 0 || sp.rebuffer) && !sp.final && this.bufferS > 0) {
+      // estimated seconds ready to play (~14 characters per spoken second at speed 1)
+      let ready = 0;
+      for (const x of sp.segs.values()) if (x.seq >= sp.next) ready += x.text.length / 14;
+      if (ready < this.bufferS) { sp.playing = false; return; }   // wait for more audio (or the end of the reply)
+    }
+    sp.rebuffer = false;
     sp.playing = true;
     await seg.ready;
     if (this.sp !== sp) return;                                    // interrupted meanwhile
@@ -198,7 +218,7 @@ class Voice {
   _maybeDone() {
     const sp = this.sp;
     if (!sp || sp.playing || !sp.final || sp.next < sp.count) return;
-    window.__lastSpeech = { id: sp.id, marks: sp.marks, server: sp.server };   // timing for diagnostics/tests
+    window.__lastSpeech = { id: sp.id, marks: sp.marks, server: sp.server, underruns: sp.underruns || 0, buffer: this.bufferS };   // timing for diagnostics/tests
     bus.emit("voice.speech_done", window.__lastSpeech);
     this.sp = null;
     if (this.state === "speaking") this._afterSpeak();
@@ -249,3 +269,4 @@ export const voice = new Voice();
 bus.on("voice.play", (d) => { if (document.visibilityState === "visible" && localStorage.getItem("jarvis_autoplay") !== "0") voice.play(d.url); });
 bus.on("voice.stop", () => { if (!voice.audio.paused) voice.audio.pause(); });
 bus.on("voice.segment", (d) => voice._segment(d));
+bus.on("settings.changed", () => voice.loadPrefs());

@@ -73,6 +73,9 @@ def test_failed_heavy_job_releases_slot():
         raise RuntimeError("nope")
     mid = next(iter(manager.modules))
     assert _wait(manager.run_job(mid, "update", SYSTEM, boom)["job_id"])["status"] == "error"
+    end = time.time() + 5                     # the slot is released just after the job reports its status
+    while resources.heavy_slot._value != 1 and time.time() < end:
+        time.sleep(0.02)
     assert resources.heavy_slot._value == 1
 
 

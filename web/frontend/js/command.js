@@ -8,6 +8,7 @@
 import { bus, get, post } from "./api.js";
 import { bytes, duration, fmtClock, h, toast } from "./ui.js";
 import { voice } from "./voice.js";
+import { label as modelLabel, modelSwitcher } from "./aimodels.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 const s = (tag, attrs = {}, ...kids) => {
@@ -66,7 +67,11 @@ function animate(view) {
   const rates = { ticks: 2, outer: 7, mid: -4, inner: 11, dots: -2.5 };   // degrees per second at speed 1
   const angle = { ticks: 0, outer: 0, mid: 0, inner: 0, dots: 0 };
   let speed = 1, last = performance.now(), raf = 0, lvl = 0;
+  // Without a GPU every frame is drawn by the CPU – the same CPU Kokoro needs to generate the next sentence. While a
+  // reply is being spoken (or its audio generated) the rings are drawn at ~12 fps instead of 60: same look, and the
+  // next sentence is ready before the current one ends instead of leaving a pause.
   const frame = (now) => {
+    if (voice.busy() && now - last < 80) { raf = requestAnimationFrame(frame); return; }
     const dt = Math.min(0.1, (now - last) / 1000); last = now;
     const target = reducedMotion ? 0 : STATE_SPEED[view.state] ?? 1;
     speed += (target - speed) * Math.min(1, dt * 2.5);            // ease toward the state's speed
@@ -150,7 +155,10 @@ export async function command(root) {
     clock.textContent = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     date.textContent = d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: "numeric" }).toUpperCase(); };
   tick();
-  const provider = kv("PROVIDER", (status.provider || "openai").toUpperCase()), model = kv("MODEL", status.model);
+  const provider = kv("PROVIDER", (status.provider || "openai").toUpperCase()), model = kv("MODEL", (status.model || "").split(":").slice(1).join(":"));
+  const switcher = modelSwitcher(() => cid, (spec) => {          // AI CORE shows this conversation's model
+    const i = spec.indexOf(":"); provider.v.textContent = spec.slice(0, i).toUpperCase(); model.v.textContent = spec.slice(i + 1);
+  });
   const agent = kv("ACTIVE AGENT", "JARVIS core"), activity = kv("ACTIVITY", "Standing by");
   const coreUp = kv("CORE UPTIME", duration(status.uptime));
   const integ = h("div", { class: "integ" }), mods = h("div", { class: "integ" });
@@ -196,7 +204,7 @@ export async function command(root) {
   const addMsg = (m) => {
     if (m.role !== "user" && m.role !== "assistant") return;
     const el = h("div", { class: `cc-msg ${m.role}` }, h("div", { class: "who" }, m.role === "user" ? (m.source && m.source !== "web" && m.source !== "desktop" ? m.source.toUpperCase() : "YOU") : "JARVIS",
-      h("span", {}, fmtClock(m.created_at))), h("div", { class: "body" }, m.content));
+      h("span", {}, fmtClock(m.created_at)), m.role === "assistant" && m.model ? h("span", { class: "model" }, modelLabel(m.model)) : null), h("div", { class: "body" }, m.content));
     if (m.role === "assistant") el.append(h("button", { class: "say", title: "Speak this reply", onclick: () => voice.say(m.content) }, "🔊"));
     if (m.role === "assistant" && live) { live.remove(); live = null; }   // the streamed bubble becomes the final message
     msgs.insertBefore(el, thinking);
@@ -217,6 +225,7 @@ export async function command(root) {
   };
   async function load() {
     set(msgs, thinking);
+    switcher.refresh();
     if (!cid) { msgs.prepend(h("div", { class: "cc-empty" }, `Good ${new Date().getHours() < 12 ? "morning" : new Date().getHours() < 18 ? "afternoon" : "evening"}. How can I help?`)); return; }
     (await get(`/api/conversations/${cid}/messages`)).forEach(addMsg);
   }
@@ -255,6 +264,7 @@ export async function command(root) {
     bus.on("voice.transcript", (t) => t.text && setActivity(`Heard: “${t.text.slice(0, 70)}”`)),
     bus.on("voice.toggle", toggleMic),
     bus.on("chat.message", (m) => { if (m.conversation_id === cid) addMsg(m); }),
+    bus.on("ai.model", (d) => { if (!d.conversation_id || d.conversation_id === cid) switcher.refresh(); }),
     bus.on("chat.delta", onDelta),
     bus.on("chat.thinking", (d) => {
       if (d.conversation_id === cid) thinking.hidden = d.state !== "start";
@@ -311,6 +321,7 @@ export async function command(root) {
     mini, view.stage, statusStrip,
     h("div", { class: "cc-chat" },
       h("div", { class: "cc-chat-head" }, h("span", { class: "code" }, "COM·07"), h("span", {}, "CONVERSATION"),
+        switcher.el,
         h("button", { class: "btn sm", onclick: newConversation }, "+ New"),
         h("a", { class: "btn sm", href: "#/chat", title: "All conversations" }, "History")),
       msgs,

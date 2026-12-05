@@ -1,6 +1,6 @@
 """Multi-agent orchestration.
 
-``delegate`` runs a focused OpenAI tool loop for one specialist agent, restricted to that
+``delegate`` runs a focused tool loop (on the agent's assigned model, else the default) for one specialist agent, restricted to that
 agent's tools (permissions and approvals still enforced by the registry). ``coordinate``
 splits a task across several agents, passing each agent the previous agents' findings
 (shared context), then synthesises a final answer.
@@ -28,7 +28,7 @@ def _profile(agent: str) -> dict:
 
 
 def delegate(agent: str, task: str, principal: Principal, context: str = "", conversation_id: int | None = None) -> dict:
-    from core.intelligence.engine import client, model, record_usage
+    from core.intelligence import providers
     p = _profile(agent)
     tools = [registry.tools[t].openai_schema() for t in p["tools"] if t in registry.tools]
     sys = p["system_prompt"] + "\nWork only within your tools. Be concise and factual; report exactly what you did and found."
@@ -39,29 +39,31 @@ def delegate(agent: str, task: str, principal: Principal, context: str = "", con
             sys += "\nRelevant memories:\n" + "\n".join(f"- {m['content']}" for m in mems)
     messages = [{"role": "system", "content": sys},
                 {"role": "user", "content": (f"Context from other agents:\n{context}\n\n" if context else "") + f"Task: {task}"}]
-    c, m = client(), model()
+    pid, m = providers.agent_selection(agent)       # the agent's own model if the owner assigned one, else the default
+    prov = providers.get(pid)
     actions = []
-    bus.publish("agent.delegated", {"agent": agent, "task": task[:200]})
+    native: dict = {}
+    bus.publish("agent.delegated", {"agent": agent, "task": task[:200], "model": f"{pid}:{m}"})
     for _ in range(MAX_ROUNDS):
-        resp = c.chat.completions.create(model=m, messages=messages, **({"tools": tools} if tools else {}))
-        record_usage(resp.usage, m, f"agent:{agent}")
-        msg = resp.choices[0].message
-        if not msg.tool_calls:
-            return {"agent": agent, "result": msg.content or "", "actions": actions}
-        messages.append({"role": "assistant", "content": msg.content,
-                         "tool_calls": [{"id": t.id, "type": "function", "function": {"name": t.function.name, "arguments": t.function.arguments}} for t in msg.tool_calls]})
-        for tc in msg.tool_calls:
+        r = prov.round(m, messages, tools, native=native, purpose=f"agent:{agent}")
+        if not r.calls:
+            return {"agent": agent, "result": r.content or "", "actions": actions, "model": f"{pid}:{m}"}
+        if r.native is not None:
+            native[r.calls[0]["id"]] = r.native
+        messages.append({"role": "assistant", "content": r.content or None,
+                         "tool_calls": [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}} for c in r.calls]})
+        for tc in r.calls:
             try:
-                args = json.loads(tc.function.arguments or "{}")
+                args = json.loads(tc["arguments"] or "{}")
             except ValueError:
                 args = {}
-            if tc.function.name not in p["tools"]:
-                res = {"ok": False, "error": f"{tc.function.name} is outside this agent's permissions"}
+            if tc["name"] not in p["tools"]:
+                res = {"ok": False, "error": f"{tc['name']} is outside this agent's permissions"}
             else:
-                res = registry.execute(tc.function.name, args, principal, conversation_id, tc.id)
-            actions.append({"tool": tc.function.name, "ok": res.get("ok"), "pending_approval": res.get("pending_approval", False)})
-            messages.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(res, default=str)[:10000]})
-    return {"agent": agent, "result": "Stopped after maximum steps.", "actions": actions}
+                res = registry.execute(tc["name"], args, principal, conversation_id, tc["id"])
+            actions.append({"tool": tc["name"], "ok": res.get("ok"), "pending_approval": res.get("pending_approval", False)})
+            messages.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(res, default=str)[:10000]})
+    return {"agent": agent, "result": "Stopped after maximum steps.", "actions": actions, "model": f"{pid}:{m}"}
 
 
 def coordinate(task: str, agents: list[str], principal: Principal, conversation_id: int | None = None) -> dict:

@@ -159,6 +159,14 @@ def test_reset_drops_tool_round_preamble(events):
     assert rec.texts == ["CPU is fine."]
 
 
+def _fake_openai(chunks):
+    from types import SimpleNamespace as NS
+    from core.intelligence import providers
+    prov = providers.OpenAICompatible("openai", "OpenAI", None, needs_key=False)
+    prov.client = lambda: NS(chat=NS(completions=NS(create=lambda **k: iter(chunks()))))
+    return prov
+
+
 def test_engine_streams_deltas_and_speech(monkeypatch, events):
     """The chat engine feeds streamed tokens to speech before the reply is complete."""
     from types import SimpleNamespace as NS
@@ -166,6 +174,7 @@ def test_engine_streams_deltas_and_speech(monkeypatch, events):
 
     tokens = ["Certainly", ", sir.", " All", " systems", " are", " nominal."]
     fed_at = {}
+    sent = [0]
 
     class Speech:
         cid, fed = None, False
@@ -175,16 +184,13 @@ def test_engine_streams_deltas_and_speech(monkeypatch, events):
         def reset(self): pass
         def finish(self): pass
 
-    sent = [0]
-
     def chunks():
         for t in tokens:
             sent[0] += 1
             yield NS(usage=None, choices=[NS(delta=NS(content=t, tool_calls=None))])
         yield NS(usage=NS(prompt_tokens=5, completion_tokens=6), choices=[])
 
-    fake = NS(chat=NS(completions=NS(create=lambda **k: chunks())))
-    content, calls = engine._stream_round(fake, "m", "openai", [], [], 7, Speech())
+    content, calls = engine._model_round(_fake_openai(chunks), "m", [], [], 7, Speech(), {}, True)
     assert content == "Certainly, sir. All systems are nominal." and calls == []
     assert fed_at[0] == ("Certainly", 1)                    # fed as soon as the first token arrived
     deltas = [d["text"] for e, d in events if e == "chat.delta"]
@@ -201,9 +207,8 @@ def test_engine_tool_round_not_spoken(monkeypatch, events):
         def reset(self): fed.append("<reset>")
 
     tc = NS(index=0, id="call1", function=NS(name="system_status", arguments="{}"))
-    stream = [NS(usage=None, choices=[NS(delta=NS(content=None, tool_calls=[tc]))])]
-    fake = NS(chat=NS(completions=NS(create=lambda **k: iter(stream))))
-    content, calls = engine._stream_round(fake, "m", "openai", [], [], 7, Speech())
+    chunks = lambda: [NS(usage=None, choices=[NS(delta=NS(content=None, tool_calls=[tc]))])]
+    content, calls = engine._model_round(_fake_openai(chunks), "m", [], [], 7, Speech(), {}, True)
     assert calls == [{"id": "call1", "name": "system_status", "arguments": "{}"}]
     assert fed == ["<reset>"]
 

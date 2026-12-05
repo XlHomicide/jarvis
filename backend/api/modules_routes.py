@@ -88,10 +88,8 @@ def enable(mid: str, body: EnableIn, p: Principal = Auth):
     m.set_enabled(body.enabled)
     manager.invalidate(mid)
     audit(p, f"module.{'enable' if body.enabled else 'disable'}", {"module": mid}, "ok", None, "modules", "moderate")
-    if not body.enabled and mid == "ollama":
-        from backend.services import kv
-        if kv.get("ai_provider") == "ollama":
-            kv.set("ai_provider", "openai")
+    # the AI model selection is never changed behind the owner's back: if Ollama was selected, chats now say
+    # plainly that Ollama is disabled until the owner picks another model.
     return manager.health(mid, True)
 
 

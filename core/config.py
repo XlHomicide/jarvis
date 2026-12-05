@@ -117,6 +117,7 @@ except OSError:
 SECRET_KEYS = {
     "openai_api_key", "fish_api_key", "fish_voice_id", "twilio_account_sid", "twilio_auth_token",
     "twilio_from_number", "owner_phone_number", "imap_host", "imap_user", "imap_password", "openai_model",
+    "anthropic_api_key", "gemini_api_key", "custom_ai_api_key",
 }
 
 

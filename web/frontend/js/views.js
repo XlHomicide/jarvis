@@ -5,6 +5,7 @@ import { voice } from "./voice.js";
 import { evolution } from "./evolution.js";
 import { modules } from "./modules.js";
 import { command } from "./command.js";
+import { aiCard, modelSwitcher } from "./aimodels.js";
 
 const head = (title, sub, ...actions) => h("div", { class: "view-head" }, h("div", {}, h("h1", {}, title), sub ? h("div", { class: "sub" }, sub) : null),
   h("div", { class: "actions" }, ...actions));
@@ -108,8 +109,10 @@ async function chat(root) {
     if (!live) { live = h("div", { class: "msg assistant live" }); msgs.insertBefore(live, thinking); }
     live.textContent += d.text; msgs.scrollTop = msgs.scrollHeight;
   };
+  const switcher = modelSwitcher(() => cid);
   async function load() {
     set(msgs, thinking);
+    switcher.refresh();
     if (!cid) { msgs.prepend(h("div", { class: "empty" }, "Good day. How can I help?")); return; }
     (await get(`/api/conversations/${cid}/messages`)).forEach(addMsg);
   }
@@ -156,7 +159,7 @@ async function chat(root) {
   root.append(h("div", { class: "chat-wrap" },
     h("div", { class: "card conv-list" }, h("h3", {}, "Conversations", h("span", { class: "right" }, btn("+ New", async () => { cid = (await post("/api/conversations")).id; sessionStorage.setItem("jarvis_cid", cid); load(); renderList(await get("/api/conversations")); }, "sm"))), list),
     h("div", { class: "card chat" },
-      h("div", { class: "voice-strip" }, h("div", { class: "level" }, level), status,
+      h("div", { class: "voice-strip" }, h("div", { class: "level" }, level), status, switcher.el,
         h("label", { class: "switch", style: { marginLeft: "auto" } }, wakeToggle, "Wake word"),
         h("label", { class: "switch" }, speakToggle, "Speak replies"),
         btn("■ Stop speaking", () => voice.interrupt(), "sm")),
@@ -564,7 +567,7 @@ async function settings(root) {
         st.stt_fallback_openai ? pill("OpenAI transcription fallback", "info") : null),
       h("label", { class: "field" }, "Microphone", micSel), h("label", { class: "field" }, "Speaker", spkSel), h("label", { class: "field" }, "Voice detection sensitivity (lower = more sensitive)", sens),
       h("label", { class: "switch" }, auto, "Play spoken alerts/briefings on this device"),
-      field("voice_speed", "Speech speed (0.5–2.0)", "number"), field("continuous_conversation", "Continuous conversation", "checkbox"),
+      field("voice_speed", "Speech speed (0.5–2.0)", "number"), field("voice_buffer_s", "Speech buffer, seconds (0 = start at once; raise it if speech pauses between sentences)", "number"), field("continuous_conversation", "Continuous conversation", "checkbox"),
       btn("Test voice", () => voice.say("Good day. All systems are operational."), "sm"))));
     prefs.append(voiceCard, engineCard);
   })();
@@ -602,14 +605,16 @@ async function settings(root) {
   renderEngine();
   // secrets (desktop only)
   const secretInputs = {};
-  const labels = { openai_api_key: "OpenAI API key", openai_model: "OpenAI model", fish_api_key: "Fish Audio API key (speech recognition)", twilio_account_sid: "Twilio Account SID", twilio_auth_token: "Twilio Auth Token", twilio_from_number: "Twilio phone number", owner_phone_number: "Your phone number", imap_host: "IMAP host", imap_user: "IMAP user", imap_password: "IMAP password" };
+  const labels = { openai_api_key: "OpenAI API key", openai_model: "OpenAI model", anthropic_api_key: "Anthropic API key (Claude)", gemini_api_key: "Google Gemini API key", custom_ai_api_key: "Custom AI server key (optional)", fish_api_key: "Fish Audio API key (speech recognition)", twilio_account_sid: "Twilio Account SID", twilio_auth_token: "Twilio Auth Token", twilio_from_number: "Twilio phone number", owner_phone_number: "Your phone number", imap_host: "IMAP host", imap_user: "IMAP user", imap_password: "IMAP password" };
   const secrets = card("API keys & integrations (encrypted, never leave this computer)", isDesktop ? h("div", { class: "col" },
     Object.entries(labels).map(([k, l]) => { const inp = h("input", { class: "input", type: k.includes("key") || k.includes("token") || k.includes("password") ? "password" : "text", placeholder: s.secrets[k]?.configured ? `configured (${s.secrets[k].masked})` : "not set" }); secretInputs[k] = inp; return h("label", { class: "field" }, l, inp); }),
     btn("Save keys", async () => { const out = {}; for (const [k, el] of Object.entries(secretInputs)) if (el.value) out[k] = el.value; await run(() => put("/api/settings/secrets", { secrets: out }), "Keys saved"); }, "primary"))
     : h("div", { class: "muted" }, "For security, API keys can only be changed from the desktop app on the JARVIS computer."));
   const pw = card("Account", h("div", { class: "col" }, btn("Change password", async () => { const v = await form("Change password", [{ name: "current", label: "Current password", type: "password" }, { name: "new", label: "New password (10+ chars)", type: "password" }]); if (v) await run(() => post("/api/auth/password", v), "Password changed"); }, "sm"),
     h("div", { class: "muted mono" }, `Server ${s.server.host}:${s.server.port} · data ${s.server.data_dir} · v${s.server.version}`)));
-  root.append(head("Settings", "", btn("Save preferences", save, "primary")), prefs, h("div", { class: "grid g2", style: { marginTop: "16px" } }, secrets, pw));
+  const ai = await aiCard();
+  ai.style.marginTop = "16px";
+  root.append(head("Settings", "", btn("Save preferences", save, "primary")), prefs, ai, h("div", { class: "grid g2", style: { marginTop: "16px" } }, secrets, pw));
 }
 
 export const views = { dashboard, chat, approvals, tasks, calendar, briefing, files, system, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution, modules, command };
