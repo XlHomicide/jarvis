@@ -232,6 +232,15 @@ def chat(text: str, principal: Principal, conversation_id: int | None = None, so
     source = source or principal.client
     cid = conversation_id or latest_conversation(source)
     store_message(cid, "user", text, source)
+    from core.intelligence import approval_commands
+    decided = approval_commands.handle(text, principal, source, voice)   # "approve" / "deny 41" – no AI involved
+    if decided is not None:
+        if speech is not None:
+            speech.cid = cid
+            speech.feed(decided)
+            speech.finish()
+        msg = store_message(cid, "assistant", decided, "jarvis", model="jarvis:approvals")
+        return {"conversation_id": cid, "reply": decided, "message": msg, "actions": [], "model": "jarvis:approvals"}
     bus.publish("chat.thinking", {"conversation_id": cid, "state": "start"})
     actions: list[dict] = []
     if speech is not None:

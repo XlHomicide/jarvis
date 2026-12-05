@@ -182,9 +182,9 @@ async function approvals(root) {
         toast({ title: r.result.ok ? "Done" : "Failed", body: r.result.ok ? a.action : r.result.error, level: r.result.ok ? "info" : "error" }); load(); }, "ok"),
         btn("✕ Reject", async () => { await run(() => post(`/api/approvals/${a.id}`, { approve: false }), "Rejected"); load(); }, "danger"))))) : [card(null, empty("No actions are waiting for approval."))]));
     const hist = await get("/api/approvals?status=all");
-    set(histBox, card("History", h("table", { class: "table" }, h("tr", {}, ["#", "Action", "Risk", "Status", "By", "When"].map((x) => h("th", {}, x))),
+    set(histBox, card("History", h("table", { class: "table" }, h("tr", {}, ["#", "Action", "Risk", "Status", "By · how", "When"].map((x) => h("th", {}, x))),
       hist.slice(0, 40).map((a) => h("tr", {}, h("td", {}, a.id), h("td", {}, a.action), h("td", {}, pill(a.risk, a.risk)), h("td", {}, pill(a.status, a.status === "completed" ? "ok" : a.status === "pending" ? "warn" : a.status === "failed" ? "err" : "")),
-        h("td", { class: "muted" }, a.decided_by || "—"), h("td", { class: "muted" }, ago(a.created_at)))))));
+        h("td", { class: "muted" }, a.decided_by ? `${a.decided_by}${a.decided_via ? ` · ${a.decided_via}` : ""}` : "—"), h("td", { class: "muted" }, ago(a.created_at)))))));
   }
   root.append(head("Approvals", "Actions that need your permission before JARVIS runs them"), box, h("div", { style: { marginTop: "16px" } }, histBox));
   await load();

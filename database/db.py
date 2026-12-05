@@ -149,6 +149,10 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE messages ADD COLUMN model TEXT;
     """,
+    # how each approval was given: button | text | voice
+    """
+    ALTER TABLE approvals ADD COLUMN decided_via TEXT;
+    """,
 ]
 
 

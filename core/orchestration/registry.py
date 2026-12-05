@@ -168,21 +168,28 @@ class Registry:
             row["params"] = json.loads(row["params"])
         return row
 
-    def decide(self, aid: int, approve: bool, principal: Principal) -> dict:
+    def decide(self, aid: int, approve: bool, principal: Principal, via: str = "button") -> dict:
+        """Approve or reject one pending request. ``via``: button | text | voice (recorded in the history).
+        The pending → decided transition is one conditional UPDATE, so two decisions arriving together (a button
+        and a spoken "approve") can never both run the action."""
         ap = self.get_approval(aid)
         if not ap:
             raise KeyError("Approval not found")
         if ap["status"] != "pending":
-            raise ValueError(f"Approval already {ap['status']}")
+            raise ValueError(f"Approval #{aid} is already {ap['status']}")
         tool = self.tools.get(ap["action"])
         if approve and tool and tool.requires_local(ap["params"]) and not principal.is_local:
             raise PermissionError("This action (privileged) can only be approved from the desktop app.")
+        with db.tx() as c:
+            claimed = c.execute("UPDATE approvals SET status=?, decided_at=?, decided_by=?, decided_via=? "
+                                "WHERE id=? AND status='pending'",
+                                ("approved" if approve else "rejected", now(), principal.username, via, aid)).rowcount
+        if claimed != 1:
+            raise ValueError(f"Approval #{aid} was already decided")
         if not approve:
-            db.update("approvals", aid, status="rejected", decided_at=now(), decided_by=principal.username)
             audit(principal, ap["action"], ap["params"], "rejected", None, ap["agent"], ap["risk"])
             result = {"ok": False, "rejected": True}
         else:
-            db.update("approvals", aid, status="approved", decided_at=now(), decided_by=principal.username)
             requester = Principal(username=ap["requested_by"] or "owner", client=ap["source"] or "remote")
             result = self._run(tool, ap["params"], ToolContext(requester, ap["conversation_id"]), ap["risk"])
             db.update("approvals", aid, status="completed" if result.get("ok") else "failed",

@@ -1,6 +1,6 @@
 // JARVIS service worker: caches the app shell for fast start / offline shell.
 // API calls and the WebSocket are never cached – live data always comes from the core.
-const CACHE = "jarvis-shell-v5";
+const CACHE = "jarvis-shell-v6";
 const SHELL = ["/", "/static/css/app.css", "/static/js/app.js", "/static/js/api.js", "/static/js/ui.js", "/static/js/views.js",
   "/static/js/voice.js", "/static/js/evolution.js", "/static/js/modules.js", "/static/js/command.js", "/static/js/aimodels.js", "/static/js/sideapps.js",
   "/static/css/command.css", "/static/icons/jarvis.svg", "/static/icons/jarvis-192.png", "/manifest.webmanifest"];

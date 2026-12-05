@@ -182,6 +182,28 @@ export async function command(root) {
   const statusStrip = h("div", { class: "cc-status" },
     h("span", { class: "bracket" }), conn, stLabel, h("div", { class: "lvl" }, stLevel), stDetail, h("span", { class: "bracket r" }));
   const msgs = h("div", { class: "cc-messages", role: "log", "aria-live": "polite" });
+  // waiting approvals: approve with these buttons, by typing APPROVE / DENY, or by saying "JARVIS, approve"
+  const approvalBar = h("div", { class: "cc-approvals", hidden: true });
+  const paintApprovals = async () => {
+    const list = await get("/api/approvals").catch(() => []);
+    approvalBar.hidden = !list.length;
+    const decide = (a, ok) => async (e) => {
+      e.target.disabled = true;
+      try {
+        const r = await post(`/api/approvals/${a.id}`, { approve: ok });
+        toast({ title: `#${a.id} ${ok ? "approved" : "denied"}`, body: ok ? (r.result?.ok ? "Done." : `Failed: ${r.result?.error || "?"}`) : "Not done." , level: ok && !r.result?.ok ? "error" : "info" });
+      } catch (ex) { toast({ title: `#${a.id}`, body: ex.message, level: "error" }); }
+      paintApprovals();
+    };
+    if (!list.length) { approvalBar.replaceChildren(); return; }
+    const one = list.length === 1;
+    set(approvalBar, list.slice(0, 3).map((a) => h("div", { class: "row" },
+      h("span", { class: `pill ${a.risk === "dangerous" ? "err" : "warn"}` }, a.risk), h("b", {}, `#${a.id}`),
+      h("span", { class: "what" }, `${a.agent}: ${a.action.replaceAll("_", " ")} ${Object.entries(a.params || {}).map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`).join(", ").slice(0, 90)}`),
+      h("button", { class: "btn sm primary", onclick: decide(a, true) }, "Approve"),
+      h("button", { class: "btn sm danger", onclick: decide(a, false) }, "Deny"))),
+      h("div", { class: "hint" }, one ? "…or type APPROVE / DENY, or say “JARVIS, approve”." : `${list.length} waiting – type or say “approve ${list[0].id}” / “deny ${list[0].id}” with the number.`));
+  };
   const thinking = h("div", { class: "cc-msg tool", hidden: true }, "Processing…");
   const input = h("textarea", { class: "input", rows: 1, placeholder: window.matchMedia("(max-width: 820px)").matches ? "Message JARVIS…" : "Message JARVIS…   (Enter to send · Shift+Enter for a new line)" });
   const mic = h("button", { class: "cc-mic", title: "Push to talk", "aria-label": "Push to talk" }, h("span", {}, "🎙"));
@@ -264,6 +286,7 @@ export async function command(root) {
     bus.on("voice.transcript", (t) => t.text && setActivity(`Heard: “${t.text.slice(0, 70)}”`)),
     bus.on("voice.toggle", toggleMic),
     bus.on("chat.message", (m) => { if (m.conversation_id === cid) addMsg(m); }),
+    bus.on("approval.requested", paintApprovals), bus.on("approval.decided", paintApprovals),
     bus.on("ai.model", (d) => { if (!d.conversation_id || d.conversation_id === cid) switcher.refresh(); }),
     bus.on("chat.delta", onDelta),
     bus.on("chat.thinking", (d) => {
@@ -324,11 +347,12 @@ export async function command(root) {
         switcher.el,
         h("button", { class: "btn sm", onclick: newConversation }, "+ New"),
         h("a", { class: "btn sm", href: "#/chat", title: "All conversations" }, "History")),
-      msgs,
+      msgs, approvalBar,
       h("div", { class: "cc-composer" }, mic, input, sendBtn)));
   root.classList.add("cc-view");
   root.append(h("div", { class: "cc" }, left, centre, right));
   await load();
+  paintApprovals();
   if (window.matchMedia("(min-width: 821px)").matches) input.focus();
 
   return () => {
