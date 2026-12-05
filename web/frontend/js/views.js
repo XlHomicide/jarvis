@@ -1,5 +1,6 @@
 // All JARVIS views. Each view receives a root element and may return a cleanup fn.
 import { api, bus, del, get, isDesktop, patch, post, put } from "./api.js";
+import { approveWithFaceId, faceIdCard } from "./faceid.js";
 import { $, ago, bar, bytes, card, duration, empty, fmtClock, fmtTime, form, h, modal, pill, sparkline, toast } from "./ui.js";
 import { voice } from "./voice.js";
 import { evolution } from "./evolution.js";
@@ -178,8 +179,10 @@ async function approvals(root) {
     set(box, ...(items.length ? items.map((a) => card(null, h("div", { class: "col" },
       h("div", { class: "row wrap" }, h("b", {}, `#${a.id} ${a.action}`), pill(a.risk, a.risk), pill(`${a.agent} agent`), pill(`from ${a.source}`), h("span", { class: "muted", style: { marginLeft: "auto" } }, ago(a.created_at))),
       h("div", { class: "muted" }, a.reason), h("pre", { class: "out" }, JSON.stringify(a.params, null, 2)),
-      h("div", { class: "row" }, btn("✓ Approve & run", async (e) => { e.target.disabled = true; const r = await run(() => post(`/api/approvals/${a.id}`, { approve: true }));
-        toast({ title: r.result.ok ? "Done" : "Failed", body: r.result.ok ? a.action : r.result.error, level: r.result.ok ? "info" : "error" }); load(); }, "ok"),
+      h("div", { class: "row" }, btn(a.privileged && !isDesktop ? "✓ Approve with Face ID" : "✓ Approve & run", async (e) => { e.target.disabled = true;
+        const r = await run(() => a.privileged && !isDesktop ? approveWithFaceId(a.id) : post(`/api/approvals/${a.id}`, { approve: true }));
+        if (r) toast({ title: r.result.ok ? "Done" : "Failed", body: r.result.ok ? a.action : r.result.error, level: r.result.ok ? "info" : "error" }); load(); }, "ok"),
+        a.privileged ? pill(isDesktop ? "privileged" : "privileged – Face ID", "warn") : null,
         btn("✕ Reject", async () => { await run(() => post(`/api/approvals/${a.id}`, { approve: false }), "Rejected"); load(); }, "danger"))))) : [card(null, empty("No actions are waiting for approval."))]));
     const hist = await get("/api/approvals?status=all");
     set(histBox, card("History", h("table", { class: "table" }, h("tr", {}, ["#", "Action", "Risk", "Status", "By · how", "When"].map((x) => h("th", {}, x))),
@@ -615,7 +618,9 @@ async function settings(root) {
     h("div", { class: "muted mono" }, `Server ${s.server.host}:${s.server.port} · data ${s.server.data_dir} · v${s.server.version}`)));
   const ai = await aiCard();
   ai.style.marginTop = "16px";
-  root.append(head("Settings", "", btn("Save preferences", save, "primary")), prefs, ai, h("div", { class: "grid g2", style: { marginTop: "16px" } }, secrets, pw));
+  const fid = await faceIdCard();
+  fid.style.marginTop = "16px";
+  root.append(head("Settings", "", btn("Save preferences", save, "primary")), prefs, ai, fid, h("div", { class: "grid g2", style: { marginTop: "16px" } }, secrets, pw));
 }
 
 export const views = { dashboard, chat, approvals, tasks, calendar, briefing, files, system, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution, modules, command, sideapps };

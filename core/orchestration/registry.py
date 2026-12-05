@@ -168,7 +168,7 @@ class Registry:
             row["params"] = json.loads(row["params"])
         return row
 
-    def decide(self, aid: int, approve: bool, principal: Principal, via: str = "button") -> dict:
+    def decide(self, aid: int, approve: bool, principal: Principal, via: str = "button", face_id: bool = False) -> dict:
         """Approve or reject one pending request. ``via``: button | text | voice (recorded in the history).
         The pending → decided transition is one conditional UPDATE, so two decisions arriving together (a button
         and a spoken "approve") can never both run the action."""
@@ -178,8 +178,10 @@ class Registry:
         if ap["status"] != "pending":
             raise ValueError(f"Approval #{aid} is already {ap['status']}")
         tool = self.tools.get(ap["action"])
-        if approve and tool and tool.requires_local(ap["params"]) and not principal.is_local:
-            raise PermissionError("This action (privileged) can only be approved from the desktop app.")
+        if approve and tool is None:
+            raise ValueError(f"the action '{ap['action']}' no longer exists (its module was disabled or removed); deny it")
+        if approve and tool.requires_local(ap["params"]) and not principal.is_local and not face_id:
+            raise PermissionError("This action is privileged: approve it on the desktop app, or with Face ID on your iPhone.")
         with db.tx() as c:
             claimed = c.execute("UPDATE approvals SET status=?, decided_at=?, decided_by=?, decided_via=? "
                                 "WHERE id=? AND status='pending'",
@@ -205,6 +207,8 @@ class Registry:
         rows = db.query("SELECT * FROM approvals WHERE status='pending' ORDER BY id DESC")
         for r in rows:
             r["params"] = json.loads(r["params"] or "{}")
+            t = self.tools.get(r["action"])
+            r["privileged"] = bool(t and t.requires_local(r["params"]))   # desktop, or Face ID on the iPhone
         return rows
 
 

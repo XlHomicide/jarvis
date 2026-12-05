@@ -5,7 +5,8 @@
 // chat.tool events (activity + active agent), the voice engine (state + real microphone level) and the
 // module health cache (/api/modules/status, which never triggers a health check). Nothing is simulated.
 // The logo is the project's own icons/jarvis.svg, shown unmodified.
-import { bus, get, post } from "./api.js";
+import { bus, get, isDesktop, post } from "./api.js";
+import { approveWithFaceId } from "./faceid.js";
 import { bytes, duration, fmtClock, h, toast } from "./ui.js";
 import { voice } from "./voice.js";
 import { label as modelLabel, modelSwitcher } from "./aimodels.js";
@@ -198,7 +199,7 @@ export async function command(root) {
     const decide = (a, ok) => async (e) => {
       e.target.disabled = true;
       try {
-        const r = await post(`/api/approvals/${a.id}`, { approve: ok });
+        const r = ok && a.privileged && !isDesktop ? await approveWithFaceId(a.id) : await post(`/api/approvals/${a.id}`, { approve: ok });
         toast({ title: `#${a.id} ${ok ? "approved" : "denied"}`, body: ok ? (r.result?.ok ? "Done." : `Failed: ${r.result?.error || "?"}`) : "Not done." , level: ok && !r.result?.ok ? "error" : "info" });
       } catch (ex) { toast({ title: `#${a.id}`, body: ex.message, level: "error" }); }
       paintApprovals();
@@ -208,7 +209,7 @@ export async function command(root) {
     set(approvalBar, list.slice(0, 3).map((a) => h("div", { class: "row" },
       h("span", { class: `pill ${a.risk === "dangerous" ? "err" : "warn"}` }, a.risk), h("b", {}, `#${a.id}`),
       h("span", { class: "what" }, `${a.agent}: ${a.action.replaceAll("_", " ")} ${Object.entries(a.params || {}).map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`).join(", ").slice(0, 90)}`),
-      h("button", { class: "btn sm primary", onclick: decide(a, true) }, "Approve"),
+      h("button", { class: "btn sm primary", onclick: decide(a, true) }, a.privileged && !isDesktop ? "Approve with Face ID" : "Approve"),
       h("button", { class: "btn sm danger", onclick: decide(a, false) }, "Deny"))),
       h("div", { class: "hint" }, one ? "…or type APPROVE / DENY, or say “JARVIS, approve”." : `${list.length} waiting – type or say “approve ${list[0].id}” / “deny ${list[0].id}” with the number.`));
   };
