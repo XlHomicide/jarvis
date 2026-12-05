@@ -288,6 +288,7 @@ class CustomProvider(OpenAICompatible):
 
 
 # ------------------------------------------------------------------ Anthropic (official SDK, Messages API)
+LIVE_MARKER = "--- Live context"      # engine.system_prompt: everything before it is the same on every request
 OLD_CLAUDE_NO_EFFORT = ("claude-3", "claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-1", "claude-opus-4-0",
                         "claude-sonnet-4-0", "claude-opus-4-2025", "claude-sonnet-4-2025")
 
@@ -374,7 +375,12 @@ class AnthropicProvider(Provider):
         system, msgs = self.to_anthropic(messages, native)
         kw: dict[str, Any] = {"model": model, "max_tokens": max_tokens or 16000, "messages": msgs}
         if system:
-            kw["system"] = system
+            # cache the unchanging part (tool definitions + fixed instructions) – the live context after the marker
+            # changes every request. Cached input is read much faster and cheaper on every later request.
+            static, sep, live = system.partition(LIVE_MARKER)
+            kw["system"] = [{"type": "text", "text": static, "cache_control": {"type": "ephemeral"}}]
+            if sep:
+                kw["system"].append({"type": "text", "text": sep + live})
         if tools:
             kw["tools"] = self.tools_to_anthropic(tools)
         if not model.startswith(OLD_CLAUDE_NO_EFFORT):
@@ -405,6 +411,20 @@ class AnthropicProvider(Provider):
 # ------------------------------------------------------------------ registry + selection
 PROVIDERS: dict[str, Provider] = {p.id: p for p in (OpenAIProvider(), AnthropicProvider(), GeminiProvider(),
                                                      OllamaProvider(), CustomProvider())}
+
+
+def warm() -> None:
+    """Load the AI client libraries, open the connections and fetch the model lists in the background at start-up,
+    so the owner's first question does not wait for them (seconds on a USB disk). Only providers that are configured;
+    listing models is a free metadata call. Failures are ignored here – they are reported when a model is used."""
+    def run():
+        for p in PROVIDERS.values():
+            try:
+                if p.configured()[0] and p.id != "custom":
+                    p.list_models()
+            except Exception:
+                pass
+    threading.Thread(target=run, name="ai-warm", daemon=True).start()
 
 
 def get(pid: str) -> Provider:

@@ -86,8 +86,12 @@ def record_usage(usage: Any, model_name: str, purpose: str, provider_name: str =
         return
     pt = getattr(usage, "prompt_tokens", None) or getattr(usage, "input_tokens", 0) or 0
     ct = getattr(usage, "completion_tokens", None) or getattr(usage, "output_tokens", 0) or 0
+    details = getattr(usage, "prompt_tokens_details", None)
+    cached = (getattr(details, "cached_tokens", 0) if details else 0) or getattr(usage, "cache_read_input_tokens", 0) or 0
+    if provider_name == "anthropic":     # Claude reports cached / newly cached input separately from input_tokens
+        pt += cached + (getattr(usage, "cache_creation_input_tokens", 0) or 0)
     db.insert("api_usage", provider=provider_name, model=model_name, prompt_tokens=pt, completion_tokens=ct,
-              purpose=purpose, created_at=now())
+              purpose=purpose, created_at=now(), cached_tokens=int(cached))
 
 
 # ---------------------------------------------------------------- conversations
@@ -198,7 +202,6 @@ def system_prompt(user_text: str = "") -> str:
         mem_text += "\n\nLearned memories (Mem0, relevant to this request):\n" + learned
     return f"""You are {s.get('assistant_name', 'JARVIS')}, a personal AI assistant running on the owner's Kali Linux computer.
 You are one unified system: the desktop app, the web/iPhone app, phone calls and the background core all share you, your memory and your tools.
-Current local time: {datetime.now().strftime('%A %d %B %Y, %H:%M')}. Owner: {name}. Location: {s.get('location_name')}.
 
 Behaviour:
 - Be concise, capable and calm, with understated wit. Address the owner as "{name}" occasionally.
@@ -216,9 +219,12 @@ Honesty (strict):
 - Only claim capabilities listed as working below. For anything disabled, not configured or not working, say so and point to JARVIS → Modules or Settings. Do not invent setup steps, accounts or features JARVIS does not have.
 - Before proposing a code fix, read the code and confirm the cause; if you are not sure, say it is a hypothesis.
 - Approvals: ordinary approvals work from any signed-in device (desktop or iPhone). Root/sensitive actions can only be approved on the desktop app, by design – this cannot be changed from chat.
-- Where things are approved: tool actions that say pending_approval → the Approvals panel. Evolution proposals (create_proposal) → the Evolution page, Proposals list, Approve/Postpone/Reject buttons – NOT the Approvals panel. The owner saying "I approve" in chat does not approve anything; never call implement_proposal until a tool result shows the proposal's status is approved.
+- Where things are approved: tool actions that say pending_approval → the Approve/Deny buttons (Approvals panel, or above the message box), or the owner types or says "approve" / "deny" (with the request number when several are waiting) – JARVIS handles those words itself, you never receive them. Evolution proposals (create_proposal) → the Evolution page, Proposals list, Approve/Postpone/Reject buttons – typing "approve" does not approve a proposal. Never call implement_proposal until a tool result shows the proposal's status is approved.
 - If the owner cannot find something you pointed to, re-check your own directions first; do not invent a "sync or permission issue" without evidence from a tool result.
 - Before proposing to add a feature, check the capability status below: if it is already integrated, say so instead.
+
+--- Live context (changes between requests; everything above stays the same) ---
+Current local time: {datetime.now().strftime('%A %d %B %Y, %H:%M')}. Owner: {name}. Location: {s.get('location_name')}.
 
 Current capability status (live checks):
 {capability_status()}

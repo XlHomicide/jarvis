@@ -157,6 +157,10 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE messages ADD COLUMN route TEXT;
     """,
+    # prompt tokens served from the provider's prompt cache (faster, cheaper)
+    """
+    ALTER TABLE api_usage ADD COLUMN cached_tokens INTEGER DEFAULT 0;
+    """,
 ]
 
 

@@ -156,7 +156,7 @@ def test_claude_round_streams_text_and_maps_tool_calls(monkeypatch):
                 on_text=got.append, on_tools=lambda: tools_seen.append(1))
     assert got == ["Checking."] and tools_seen == [1]
     assert r.calls == [{"id": "tu1", "name": "get_time", "arguments": json.dumps({"a": 1})}] and r.native == final.content
-    assert sent["system"] == "S" and sent["tools"][0]["input_schema"] == {"type": "object"}
+    assert sent["system"] == [{"type": "text", "text": "S", "cache_control": {"type": "ephemeral"}}] and sent["tools"][0]["input_schema"] == {"type": "object"}
     assert sent["output_config"] == {"effort": kv.get("ai_effort", "low")} and "fallbacks" not in sent
 
 
@@ -206,3 +206,10 @@ def test_gemini_style_bad_key_400_is_reported_as_key_problem():
     exc = type("BadRequestError", (Exception,), {"status_code": 400})(
         "Error code: 400 - [{'error': {'message': 'API key not valid. Please pass a valid API key.', 'status': 'INVALID_ARGUMENT'}}]")
     assert providers.classify(exc, "Google Gemini", "gemini-2.5-flash").kind == "auth"
+
+
+def test_system_prompt_is_cache_friendly():
+    a, b = engine.system_prompt("hello"), engine.system_prompt("debug my python code")
+    static_a, sep, _ = a.partition(providers.LIVE_MARKER)
+    assert sep and static_a == b.partition(providers.LIVE_MARKER)[0]      # identical prefix on every request
+    assert "Current local time" not in static_a                          # the clock is in the live part

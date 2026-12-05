@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -60,6 +61,9 @@ async def lifespan(app: FastAPI):
         _modules.warm()   # module health checks run in the background; chats never wait for them
     except Exception:
         log.exception("module warm-up failed")
+    if not os.environ.get("JARVIS_OFFLINE_TESTS"):
+        from core.intelligence import providers as _providers
+        _providers.warm()  # AI libraries + connections + model lists ready before the first question
     log.info("JARVIS core %s started on %s:%s", VERSION, settings.host, settings.port)
     notifications.notify("JARVIS online", f"Core v{VERSION} started.", category="system", desktop=False)
     yield
