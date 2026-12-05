@@ -38,6 +38,7 @@ Hard rules (validator enforces them; violations fail validation):
 - Do not use eval/exec/compile/__import__/open. File access only via api.read_file/api.list_dir/api.write_file; network only via api.http_get;
   shell only via api.run_command (owner approval applies); other tools only via api.call_tool.
 - Request the minimum permissions. Tool risk: "safe" for read-only, "moderate" for reversible changes, "dangerous" for destructive/external effects.
+- Tool parameter schemas: top-level {{"type": "object", "properties": {{...}}, "required": [...]}}; never put oneOf/anyOf/allOf/enum at the top level (use them inside properties).
 - Tools receive one dict argument and return JSON-serialisable data. Handle errors gracefully with clear messages.
 - Tests: from jarvis_ext import TestAPI; import main; api = TestAPI(permissions=[...], responses={{...}}); main.register(api); api.invoke("tool", {{...}}).
   Cover success and failure paths. At least 3 tests.

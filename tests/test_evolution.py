@@ -201,3 +201,13 @@ def test_retry_guidance_detects_repeated_failure():
     other = f.replace("1.0s", "2.0s")
     assert retry_guidance([f, other]) == ("", False)
     assert retry_guidance([f, other, f])[1] is True   # third attempt escalates anyway
+
+
+def test_invalid_tool_schema_blocked(tmp_path):
+    e = copy_lib(tmp_path, "system-uptime", id="bad-schema-ext")
+    src = (e / "main.py").read_text().replace(
+        '@api.tool("uptime_report", "Report computer uptime, CPU/memory/disk load and a health verdict.", risk="safe")',
+        '@api.tool("uptime_report", "x", {"oneOf": [{"type": "object"}, {"type": "string"}]}, risk="safe")')
+    (e / "main.py").write_text(src)
+    res = extensions.install_from_folder(e, "test")
+    assert not res["ok"] and any("invalid parameter schemas" in f for f in res["validation"]["failed"])

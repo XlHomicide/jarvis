@@ -196,6 +196,22 @@ def run_unit_tests(root: Path, timeout: int = 300) -> dict:
                                                                "sandbox": sandbox.backend()})
 
 
+FORBIDDEN_TOP_LEVEL = ("oneOf", "anyOf", "allOf", "enum", "const", "not")
+
+
+def schema_problems(params) -> list[str]:
+    """OpenAI function-calling rules: top-level object schema, no combinators at the top level."""
+    if not isinstance(params, dict):
+        return ["parameters must be a JSON object schema"]
+    out = []
+    if params.get("type", "object") != "object":
+        out.append(f"top-level type must be 'object' (got {params.get('type')!r})")
+    out += [f"top-level '{k}' is not allowed" for k in FORBIDDEN_TOP_LEVEL if k in params]
+    if not isinstance(params.get("properties", {}), dict):
+        out.append("'properties' must be an object")
+    return out
+
+
 def check_api(root: Path, manifest: dict) -> dict:
     """Load the extension in a sandboxed subprocess and confirm register() exposes the declared tools."""
     probe = (
@@ -219,8 +235,10 @@ def check_api(root: Path, manifest: dict) -> dict:
     declared = {t["name"] for t in manifest.get("tools", [])}
     got = {t["name"] for t in summary["tools"]}
     missing = declared - got
-    ok = bool(got or summary.get("agents")) and not missing
-    return _stage("api", ok, f"registered {len(got)} tool(s)" + (f"; missing declared: {sorted(missing)}" if missing else ""),
+    bad_schemas = {t["name"]: schema_problems(t.get("parameters")) for t in summary["tools"] if schema_problems(t.get("parameters"))}
+    ok = bool(got or summary.get("agents")) and not missing and not bad_schemas
+    return _stage("api", ok, f"registered {len(got)} tool(s)" + (f"; missing declared: {sorted(missing)}" if missing else "")
+                  + (f"; invalid parameter schemas: {bad_schemas}" if bad_schemas else ""),
                   {**summary, "load_ms": int((time.time() - t0) * 1000)})
 
 
