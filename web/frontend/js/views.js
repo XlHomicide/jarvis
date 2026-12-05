@@ -1,6 +1,7 @@
 // All JARVIS views. Each view receives a root element and may return a cleanup fn.
 import { api, bus, del, get, isDesktop, patch, post, put } from "./api.js";
 import { approveWithFaceId, faceIdCard } from "./faceid.js";
+import { googleCard } from "./google.js";
 import { $, ago, bar, bytes, card, duration, empty, fmtClock, fmtTime, form, h, modal, pill, sparkline, toast } from "./ui.js";
 import { voice } from "./voice.js";
 import { evolution } from "./evolution.js";
@@ -620,7 +621,9 @@ async function settings(root) {
   ai.style.marginTop = "16px";
   const fid = await faceIdCard();
   fid.style.marginTop = "16px";
-  root.append(head("Settings", "", btn("Save preferences", save, "primary")), prefs, ai, fid, h("div", { class: "grid g2", style: { marginTop: "16px" } }, secrets, pw));
+  const goo = await googleCard();
+  goo.style.marginTop = "16px";
+  root.append(head("Settings", "", btn("Save preferences", save, "primary")), prefs, ai, fid, goo, h("div", { class: "grid g2", style: { marginTop: "16px" } }, secrets, pw));
 }
 
 export const views = { dashboard, chat, approvals, tasks, calendar, briefing, files, system, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution, modules, command, sideapps };

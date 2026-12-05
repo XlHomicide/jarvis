@@ -972,6 +972,8 @@ from backend.api.sideapps_routes import router as sideapps_router  # noqa: E402
 app.include_router(sideapps_router)
 from backend.api.faceid_routes import router as faceid_router  # noqa: E402
 app.include_router(faceid_router)
+from backend.api.google_routes import router as google_router  # noqa: E402
+app.include_router(google_router)
 
 
 # ------------------------------------------------------------------ static web app
