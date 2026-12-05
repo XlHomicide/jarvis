@@ -165,7 +165,7 @@ def _docker():
 def _python():
     venv = ROOT_DIR / ".venv"
     details = {"python": sys.version.split()[0], "executable": sys.executable, "venv": venv.exists()}
-    rc, out, err = system.run_argv([str(venv / "bin/pip") if venv.exists() else "pip3", "check"], timeout=60)
+    rc, out, err = system.run_argv([str(venv / "bin/python") if venv.exists() else "python3", "-m", "pip", "check"], timeout=60)
     details["pip_check"] = (out or err).strip()[:2000]
     st = "ok" if rc == 0 else "warning"
     return _r(st, f"Python {details['python']}; dependencies " + ("consistent" if rc == 0 else "have conflicts"),
@@ -234,7 +234,7 @@ fix("start_docker", "Start the Docker daemon (sudo)", ["sudo", "-n", "systemctl"
 fix("docker_group", "Add your user to the docker group (sudo; re-login required)",
     ["sudo", "-n", "usermod", "-aG", "docker", __import__("getpass").getuser()], "docker")
 fix("reinstall_dependencies", "Reinstall JARVIS Python dependencies",
-    [str(ROOT_DIR / ".venv/bin/pip"), "install", "-r", str(ROOT_DIR / "requirements.txt")], "python")
+    [str(ROOT_DIR / ".venv/bin/python"), "-m", "pip", "install", "-r", str(ROOT_DIR / "requirements.txt")], "python")
 
 
 def run(keys: list[str] | None = None) -> dict:

@@ -114,13 +114,13 @@ class Updater:
         return out
 
     def check_dependencies(self) -> dict:
-        pip = ROOT_DIR / ".venv/bin/pip"
-        p = subprocess.run([str(pip), "list", "--outdated", "--format=json"], capture_output=True, text=True, timeout=180)
+        pip = [str(ROOT_DIR / ".venv/bin/python"), "-m", "pip"]   # not bin/pip: shebangs break if the folder moves
+        p = subprocess.run([*pip, "list", "--outdated", "--format=json"], capture_output=True, text=True, timeout=180)
         try:
             outdated = json.loads(p.stdout or "[]")
         except ValueError:
             outdated = []
-        chk = subprocess.run([str(pip), "check"], capture_output=True, text=True, timeout=120)
+        chk = subprocess.run([*pip, "check"], capture_output=True, text=True, timeout=120)
         return {"outdated": outdated, "consistent": chk.returncode == 0, "pip_check": chk.stdout.strip()[-1500:]}
 
     # ------------------------------------------------------------ pipeline
@@ -157,7 +157,7 @@ class Updater:
             if rc:
                 raise RuntimeError(f"worktree failed: {msg}")
             self._log(uid, lines, "Installing dependencies")
-            p = subprocess.run([str(ROOT_DIR / ".venv/bin/pip"), "install", "-q", "-r", str(STAGING / "requirements.txt")],
+            p = subprocess.run([str(ROOT_DIR / ".venv/bin/python"), "-m", "pip", "install", "-q", "-r", str(STAGING / "requirements.txt")],
                                capture_output=True, text=True, timeout=1200)
             if p.returncode:
                 raise RuntimeError(f"dependency install failed: {p.stderr[-1500:]}")
@@ -210,7 +210,9 @@ class Updater:
         return {"rolled_back_to": prev}
 
     def _schedule_restart(self) -> None:
-        subprocess.Popen(["bash", "-c", "sleep 2; systemctl --user restart jarvis.service"],
+        import os
+        cmd = os.environ.get("JARVIS_RESTART_CMD", "systemctl --user restart jarvis.service")
+        subprocess.Popen(["bash", "-c", f"sleep 2; {cmd}"],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
     # ------------------------------------------------------------ post-restart verification
