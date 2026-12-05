@@ -93,7 +93,7 @@ def build_extension(request: str, category: str | None = None, spec: dict | None
                      if failures and last_files else
                      ("\nPrevious attempt failed:\n" + failures[-1] if failures else "")))
         guidance, escalate = retry_guidance(failures)
-        log_task(tid, f"Attempt {attempt}: generating extension with OpenAI ({dev_model(escalate)})")
+        log_task(tid, f"Attempt {attempt}: generating extension with {dev_model(escalate)}")
         out = ai_json(prompt + guidance, EXT_SYSTEM, f"factory-{kind}", 32000 if escalate else 16000, escalate=escalate)
         files = out.get("files") or []
         fp = fingerprint(files) if files else ""

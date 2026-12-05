@@ -32,12 +32,57 @@ MAX_ATTEMPTS = 4
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", "dist", ".jarvis-test-data"}
 
 
-def dev_model(escalate: bool = False) -> str:
-    """Code model; ``escalate`` switches to a stronger reasoning model after repeated identical failures."""
+def dev_selection(escalate: bool = False) -> tuple[str, str]:
+    """(provider, model) that writes code. An owner-assigned model for the evolution agent, or Auto's best code model
+    when the default is Auto (any configured provider); otherwise the OpenAI dev models as before. ``escalate``
+    switches to a stronger reasoning model after repeated identical failures."""
     from backend.services import kv
+    from core.intelligence import providers, router
+    own = providers.parse((kv.get("agent_models", {}) or {}).get("evolution"))
+    if own and not escalate:
+        return own
+    if own or kv.get("ai_provider", "openai") == "auto":
+        cands = router.candidates("reasoning" if escalate else "code")
+        if cands:
+            return cands[0]
     if escalate:
-        return kv.get("openai_dev_model_escalation", "gpt-5") or "gpt-5"
-    return kv.get("openai_dev_model", "gpt-4.1") or "gpt-4.1"
+        return "openai", kv.get("openai_dev_model_escalation", "gpt-5") or "gpt-5"
+    return "openai", kv.get("openai_dev_model", "gpt-4.1") or "gpt-4.1"
+
+
+def dev_model(escalate: bool = False) -> str:
+    pid, model = dev_selection(escalate)
+    return model if pid == "openai" else f"{pid}:{model}"
+
+
+def _parse_json(text: str) -> dict:
+    t = (text or "").strip()
+    if t.startswith("```"):
+        t = re.sub(r"^```[a-zA-Z]*\n?|```\s*$", "", t).strip()
+    try:
+        return json.loads(t)
+    except ValueError:
+        a, b = t.find("{"), t.rfind("}")
+        if a >= 0 and b > a:
+            try:
+                return json.loads(t[a:b + 1])
+            except ValueError as exc:
+                raise RuntimeError(f"Model returned invalid JSON: {exc}") from exc
+        raise RuntimeError("Model returned no JSON object")
+
+
+def call_json(pid: str, model: str, prompt: str, system: str, purpose: str, max_tokens: int = 16000) -> dict:
+    """One JSON-only completion from any configured provider (no tools)."""
+    from core.intelligence import providers
+    if pid == "openai":
+        from core.intelligence.engine import client, record_usage
+        resp = client().chat.completions.create(model=model, response_format={"type": "json_object"}, max_completion_tokens=max_tokens,
+                                                messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}])
+        record_usage(resp.usage, model, purpose)
+        return _parse_json(resp.choices[0].message.content or "{}")
+    r = providers.get(pid).round(model, [{"role": "system", "content": system + "\nReply with one JSON object only."},
+                                        {"role": "user", "content": prompt}], [], max_tokens=max_tokens, purpose=purpose)
+    return _parse_json(r.content)
 
 
 def failure_signature(text: str) -> str:
@@ -59,17 +104,41 @@ def retry_guidance(failures: list[str]) -> tuple[str, bool]:
 
 
 def ai_json(prompt: str, system: str, purpose: str, max_tokens: int = 16000, escalate: bool = False) -> dict:
-    from core.intelligence.engine import client, record_usage
-    model = dev_model(escalate)
-    c = client()
-    resp = c.chat.completions.create(model=model, response_format={"type": "json_object"}, max_completion_tokens=max_tokens,
-                                     messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}])
-    record_usage(resp.usage, model, purpose)
-    text = resp.choices[0].message.content or "{}"
+    pid, model = dev_selection(escalate)
+    return call_json(pid, model, prompt, system, purpose, max_tokens)
+
+
+REVIEW_SYSTEM = ("You are a strict senior reviewer of changes to JARVIS, a personal assistant that controls the owner's computer. "
+                 "The change already passed the full test suite. Look for real defects only: bugs, security problems (secrets "
+                 "exposed, approval or permission checks weakened, remote clients gaining desktop-only powers, injection), data "
+                 "loss, behaviour that does not match the goal, features claimed but not implemented. Ignore style. "
+                 'Return {"verdict": "approve" | "changes_required", "blocking_issues": [str], "notes": str}.')
+
+
+def reviewer_for(author: tuple[str, str]) -> tuple[str, str] | None:
+    """A different AI than the author: another provider if one is configured, else another model, else None."""
+    from core.intelligence import router
+    cands = [c for c in router.candidates("code") + router.candidates("reasoning") if c != author]
+    other = [c for c in cands if c[0] != author[0]]
+    return (other or cands or [None])[0]
+
+
+def review_change(goal: str, diff: str, author: tuple[str, str]) -> dict:
+    """Independent review of a validated change by a second AI. Never approves on error: reports 'unavailable'."""
+    from backend.services import kv
+    if not kv.get("dev_review", True):
+        return {"verdict": "skipped", "reviewer": None, "blocking_issues": [], "notes": "review turned off in settings"}
+    rev = reviewer_for(author)
+    if not rev:
+        return {"verdict": "unavailable", "reviewer": None, "blocking_issues": [], "notes": "no second AI model is configured"}
     try:
-        return json.loads(text)
-    except ValueError as exc:
-        raise RuntimeError(f"Model returned invalid JSON: {exc}") from exc
+        out = call_json(rev[0], rev[1], f"Goal: {goal}\n\nDiff:\n{diff[-60000:]}", REVIEW_SYSTEM, "dev-review", 6000)
+    except Exception as exc:
+        from core.intelligence.providers import redact
+        return {"verdict": "unavailable", "reviewer": f"{rev[0]}:{rev[1]}", "blocking_issues": [], "notes": redact(str(exc))[:300]}
+    issues = [str(i)[:500] for i in (out.get("blocking_issues") or [])][:10]
+    verdict = "changes_required" if out.get("verdict") == "changes_required" and issues else "approve"
+    return {"verdict": verdict, "reviewer": f"{rev[0]}:{rev[1]}", "blocking_issues": issues, "notes": str(out.get("notes", ""))[:1000]}
 
 
 def git(*args: str, cwd: Path = ROOT_DIR, timeout: int = 120) -> tuple[int, str]:
@@ -239,7 +308,7 @@ def prepare_core_change(goal: str, files: list[str] | None = None, kind: str = "
                             "(reason step by step), correct it, keep what passed. Return ALL changed files again.")
                          if failures and last_changes else (f"Previous attempt failed:\n{failures[-1]}" if failures else "")))
             guidance, escalate = retry_guidance(failures)
-            log_task(tid, f"Attempt {attempt}: generating code with OpenAI ({dev_model(escalate)})"
+            log_task(tid, f"Attempt {attempt}: generating code with {dev_model(escalate)}"
                           + (" – repeated identical failure, escalating" if guidance else ""))
             out = ai_json(prompt + guidance, CODE_SYSTEM, "dev-code", 32000 if escalate else 16000, escalate=escalate)
             changes = (out.get("files") or []) + (out.get("tests") or [])
@@ -258,15 +327,28 @@ def prepare_core_change(goal: str, files: list[str] | None = None, kind: str = "
             protected = autonomy.touches_protected(changed)
             log_task(tid, f"Wrote {len(changed)} file(s): {changed}" + (f" – PROTECTED paths touched: {protected}" if protected else ""))
             result = testing.validate_tree(tree, f"task-{tid}", changed)
+            review = None
             if result["passed"]:
                 git("add", "-A", cwd=tree)
+                rc, staged = git("diff", "--cached", cwd=tree, timeout=60)
+                review = review_change(goal, staged, dev_selection(escalate))
+                log_task(tid, f"Review by {review['reviewer'] or 'nobody'}: {review['verdict']}"
+                              + (f" – {'; '.join(review['blocking_issues'])[:300]}" if review["blocking_issues"] else ""))
+                if review["verdict"] == "changes_required":
+                    git("reset", "-q", cwd=tree)
+                    failures.append("Tests passed, but an independent review found blocking issues:\n- "
+                                    + "\n- ".join(review["blocking_issues"]))
+                    history.record("failed_change", f"Attempt {attempt} for task #{tid} rejected in review",
+                                   {"fingerprint": fp, "issues": review["blocking_issues"]}, ref=error_ref or f"task:{tid}", outcome="failed")
+                    tried.add(fp)
+                    continue
                 git("-c", "user.name=JARVIS", "-c", "user.email=jarvis@localhost", "commit", "-q", "-m",
                     f"{kind}: {goal[:60]}\n\n{out.get('summary', '')}\n\nTask #{tid}, validation run #{result['run_id']}", cwd=tree)
                 rc, diffstat = git("diff", "--stat", "HEAD~1", cwd=tree)
                 rc, commit = git("rev-parse", "--short", "HEAD", cwd=tree)
                 res = {"ok": True, "task_id": tid, "branch": branch, "commit": commit, "changed": changed,
                        "summary": out.get("summary"), "validation_run": result["run_id"], "diffstat": diffstat,
-                       "protected_paths": protected, "requires_local_approval": bool(protected),
+                       "protected_paths": protected, "requires_local_approval": bool(protected), "review": review,
                        "next": "Deploy with deploy_upgrade (approval required; staged tests, backup and automatic rollback)."}
                 log_task(tid, f"Validation passed (run #{result['run_id']}); committed {commit}", "ready", result=json.dumps(res))
                 history.record(kind if kind != "upgrade" else "module", f"Prepared: {goal[:120]}",
