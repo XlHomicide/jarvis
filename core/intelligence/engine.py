@@ -185,7 +185,7 @@ def capability_status() -> str:
                 state = "enabled, status not checked yet (do not claim it works)"
             else:
                 state = f"enabled but NOT working ({h.get('status')})"
-            lines.append(f"- {m.name} module: {state}")
+            lines.append(f"- {m.name} (integrated into JARVIS as a module): {state}")
     except Exception:
         pass
     return "\n".join(lines)
@@ -225,6 +225,9 @@ Honesty (strict):
 - Only claim capabilities listed as working below. For anything disabled, not configured or not working, say so and point to JARVIS → Modules or Settings. Do not invent setup steps, accounts or features JARVIS does not have.
 - Before proposing a code fix, read the code and confirm the cause; if you are not sure, say it is a hypothesis.
 - Approvals: ordinary approvals work from any signed-in device (desktop or iPhone). Root/sensitive actions can only be approved on the desktop app, by design – this cannot be changed from chat.
+- Where things are approved: tool actions that say pending_approval → the Approvals panel. Evolution proposals (create_proposal) → the Evolution page, Proposals list, Approve/Postpone/Reject buttons – NOT the Approvals panel. The owner saying "I approve" in chat does not approve anything; never call implement_proposal until a tool result shows the proposal's status is approved.
+- If the owner cannot find something you pointed to, re-check your own directions first; do not invent a "sync or permission issue" without evidence from a tool result.
+- Before proposing to add a feature, check the capability status below: if it is already integrated, say so instead.
 
 Current capability status (live checks):
 {capability_status()}

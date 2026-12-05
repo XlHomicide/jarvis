@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 import threading
@@ -147,6 +148,16 @@ MIGRATIONS: list[str] = [
 ]
 
 
+def _owner_only(*paths: Path) -> None:
+    """Conversations and memories: readable by the owner's account only (other accounts on the machine cannot)."""
+    for p in paths:
+        try:
+            if p.exists():
+                os.chmod(p, 0o600)
+        except OSError:
+            pass
+
+
 class Database:
     def __init__(self, path: Path):
         self.path = path
@@ -161,6 +172,7 @@ class Database:
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=30000")
+        _owner_only(self.path, self.path.with_name(self.path.name + "-wal"), self.path.with_name(self.path.name + "-shm"))
         return conn
 
     @property
@@ -223,7 +235,10 @@ class Database:
     def backup(self, dest_dir: Path | None = None) -> Path:
         dest_dir = dest_dir or settings.backup_dir
         dest_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(dest_dir, 0o700)
         dest = dest_dir / f"jarvis-{time.strftime('%Y%m%d-%H%M%S')}.db"
+        dest.touch(mode=0o600)
+        _owner_only(dest)
         target = sqlite3.connect(dest)
         with self._write_lock:
             self.conn.backup(target)
