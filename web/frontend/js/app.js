@@ -8,7 +8,7 @@ const NAV = [
   ["command", "◎", "Command Centre"], ["dashboard", "◉", "Dashboard"], ["chat", "✦", "Chat"], ["approvals", "⚑", "Approvals"],
   ["tasks", "☑", "Tasks & Notes"], ["calendar", "▦", "Calendar"], ["briefing", "☀", "Briefing"],
   ["files", "▤", "Files"], ["system", "⌁", "System"], ["diagnostics", "✚", "Diagnostics"],
-  ["agents", "⬡", "Agents"], ["evolution", "⧉", "Evolution"], ["modules", "▣", "Modules"], ["memory", "◈", "Memory"], ["market", "↗", "Markets & News"],
+  ["agents", "⬡", "Agents"], ["evolution", "⧉", "Evolution"], ["modules", "▣", "Modules"], ["sideapps", "▤", "Side Applications"], ["memory", "◈", "Memory"], ["market", "↗", "Markets & News"],
   ["calls", "☏", "Calls"], ["notifications", "◔", "Notifications"], ["updates", "⟳", "Updates"],
   ["settings", "⚙", "Settings"],
 ];

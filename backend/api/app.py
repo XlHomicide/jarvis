@@ -964,6 +964,8 @@ from backend.api.modules_routes import router as modules_router  # noqa: E402
 app.include_router(modules_router)
 from backend.api.ai_routes import router as ai_router  # noqa: E402
 app.include_router(ai_router)
+from backend.api.sideapps_routes import router as sideapps_router  # noqa: E402
+app.include_router(sideapps_router)
 
 
 # ------------------------------------------------------------------ static web app

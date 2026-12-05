@@ -30,3 +30,8 @@ desktop/out/
 docs/CLEANUP_REPORT.md
 .jarvis-test-data/
 .pytest_cache/
+
+# credential files (Google OAuth client etc.) — never commit
+secrets/
+client_secret*.json
+*credentials*.json

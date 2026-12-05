@@ -117,3 +117,83 @@ def test_launch_does_not_open_twice(tmp_path, monkeypatch):
     m = _fake_app(tmp_path, monkeypatch, "exec sleep 30")
     monkeypatch.setattr(type(m), "running_pids", lambda self: [4242])
     assert m.launch() == {"opened": False, "already_open": True, "pids": [4242]}
+
+
+# ---- Side Applications workspace
+def test_state_running_then_closed_by_jarvis(tmp_path, monkeypatch):
+    m = _fake_app(tmp_path, monkeypatch, "exec sleep 60")
+    monkeypatch.setattr(type(m), "window_title", lambda self: "BO2 PS4 Injector")
+    monkeypatch.setattr(ps4_tools, "LAUNCH_WAIT_S", 1.5)
+    res = m.launch()
+    monkeypatch.setattr(type(m), "running_pids", lambda self: [res["pid"]] if Path(f"/proc/{res['pid']}").exists()
+                        and "sleep" in Path(f"/proc/{res['pid']}/cmdline").read_text() else [])
+    assert m.app_state()["state"] == "running"
+    out = m.stop()
+    assert out["stopped"] is True
+    m._proc.wait(timeout=5)
+    assert m.app_state()["state"] == "stopped"
+
+
+def test_crash_is_reported(tmp_path, monkeypatch):
+    m = _fake_app(tmp_path, monkeypatch, "sleep 2; echo 'Segmentation fault' >&2; exit 139")
+    monkeypatch.setattr(type(m), "window_title", lambda self: "x")
+    monkeypatch.setattr(type(m), "running_pids", lambda self: [])
+    m.launch()
+    m._proc.wait(timeout=10)
+    st = m.app_state()
+    assert st["state"] == "crashed" and st["last_exit"] == 139
+    assert any("Segmentation fault" in l for l in m.logs()["jarvis_capture"]["lines"])
+
+
+def test_stop_never_touches_other_processes(tmp_path, monkeypatch):
+    other = subprocess.Popen(["sleep", "30"])
+    try:
+        m = _fake_app(tmp_path, monkeypatch, "exit 0")
+        monkeypatch.setattr(type(m), "running_pids", lambda self: [])
+        assert m.stop() == {"stopped": False, "detail": "not running"}
+        assert other.poll() is None
+    finally:
+        other.kill(); other.wait()
+
+
+def test_bo2_settings_come_from_its_own_config(tmp_path, monkeypatch):
+    cfg = tmp_path / "c.toml"
+    cfg.write_text('[console]\nhost = "10.0.0.5"\n[games.bo2]\nname = "Black Ops II"\ntitle_ids = ["CUSA00001"]\nsupported_versions = ["01.11"]\n')
+    monkeypatch.setenv("BO2INJECT_CONFIG", str(cfg))
+    s = ps4_tools.bo2.app_settings()
+    assert s["config_file"] == str(cfg) and s["console"]["host"] == "10.0.0.5"
+    assert s["games"]["bo2"] == {"name": "Black Ops II", "title_ids": ["CUSA00001"], "supported_versions": ["01.11"]}
+
+
+def test_sideapp_controls_are_desktop_only():
+    from fastapi.testclient import TestClient
+    from backend.api.app import app
+    from security import auth
+    if not auth.db.one("SELECT 1 FROM users WHERE username='remoteowner'"):
+        auth.create_user("remoteowner", "remote-password-123")
+    R = {"Authorization": f"Bearer {auth.issue_token('remoteowner', 'owner', 'remote')}"}
+    with TestClient(app, client=("100.64.0.9", 5000)) as c:
+        assert c.get("/api/sideapps", headers=R).status_code == 200            # viewing works from the iPhone
+        for action in ("open", "stop", "focus", "diagnose"):
+            assert c.post(f"/api/sideapps/bo2-injector/{action}", headers=R).status_code == 403
+        assert c.get("/api/sideapps/nope", headers=R).status_code == 404
+
+
+def test_window_found_by_title_when_toolkit_sets_no_pid(monkeypatch):
+    m = ps4_tools.arise
+    monkeypatch.setattr(type(m), "running_pids", lambda self: [4242])
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append(argv)
+        out = ""
+        if argv[:4] == ["xdotool", "search", "--onlyvisible", "--name"]:
+            out = "777\n"
+        elif argv[:2] == ["xdotool", "getwindowname"]:
+            out = "Arise Outfit RTM — Linux (outfit-only)\n"
+        return subprocess.CompletedProcess(argv, 0, out, "")
+    monkeypatch.setattr(ps4_tools.subprocess, "run", fake_run)
+    assert m.window_title() == "Arise Outfit RTM — Linux (outfit-only)"
+    monkeypatch.setattr(type(m), "running_pids", lambda self: [])
+    calls.clear()
+    assert m.window_title() is None and calls == []          # no title match unless the app's own process runs

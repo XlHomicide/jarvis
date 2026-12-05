@@ -10,11 +10,15 @@ missing system packages are reported with the exact command to run.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import time
+import tomllib
 from pathlib import Path
 
 from modules.base import MODULES_DIR, Field, Module, ModuleError, run_logged
@@ -22,6 +26,18 @@ from modules.manager import manager
 
 
 LAUNCH_WAIT_S = 20   # how long launch() waits for the app's window before reporting "started, no window yet"
+STOP_WAIT_S = 8      # how long stop() waits for the app to close after asking it to
+LOG_TAIL = 400       # lines of log returned to the Side Applications workspace
+
+
+def _tail(path: Path, lines: int = LOG_TAIL) -> list[str]:
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 256_000))
+            return fh.read().decode(errors="replace").splitlines()[-lines:]
+    except OSError:
+        return []
 
 
 def _git(path: Path, *args: str, timeout: int = 60) -> tuple[int, str]:
@@ -120,18 +136,26 @@ class DesktopApp(Module):
             return {"opened": False, "already_open": True, "pids": already}
         env = dict(os.environ)
         env.setdefault("DISPLAY", ":0")
-        log = (MODULES_DIR / self.id) / "app.log"
+        log = self.log_path()
         log.parent.mkdir(parents=True, exist_ok=True)
+        if log.exists() and log.stat().st_size > 2_000_000:      # keep one previous run's log
+            log.replace(log.with_suffix(".log.1"))
         with open(log, "ab") as fh:
+            fh.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} opened from JARVIS =====\n".encode())
+            fh.flush()
             proc = subprocess.Popen([str(self.path() / self.launcher)], cwd=self.path(), env=env, stdout=fh, stderr=fh,
                                     stdin=subprocess.DEVNULL, start_new_session=True)
+        self._proc = proc
+        self._record({"pid": proc.pid, "started": time.time(), "ended": None, "exit_code": None})
         # report only what is verified: a live process is "started"; "window_shown" needs an actual window
         deadline = time.time() + LAUNCH_WAIT_S
         window = None
         while time.time() < deadline:
             time.sleep(1)
             if proc.poll() is not None:
-                tail = log.read_text(errors="replace")[-600:].strip()
+                self._record({"ended": time.time(), "exit_code": proc.returncode})
+                run_out = log.read_text(errors="replace").rsplit("opened from JARVIS =====\n", 1)[-1]   # this run only
+                tail = run_out[-600:].strip()
                 raise ModuleError(f"{self.name} exited at once (code {proc.returncode}). Last output: {tail or '(none)'}")
             window = self.window_title()
             if window:
@@ -141,20 +165,127 @@ class DesktopApp(Module):
                                             "slow when the disk is busy). Check again in a moment.",
                 "log": str(log)}
 
+    window_hint = ""        # start of the app's window title, for toolkits that do not set _NET_WM_PID (Avalonia)
+
+    def _windows(self) -> list[tuple[str, str]]:
+        """(window id, title) of visible X11 windows that belong to the app. Matched by process id; when the toolkit
+        does not record one, by the app's own window title – and only while the app's own process is running."""
+        pids = self.running_pids()
+        if not pids:
+            return []
+        env = {**os.environ, "DISPLAY": os.environ.get("DISPLAY", ":0")}
+
+        def name(w):
+            return subprocess.run(["xdotool", "getwindowname", w], capture_output=True, text=True, timeout=10, env=env).stdout.strip()
+        out = []
+        for pid in pids:
+            r = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(pid)], capture_output=True, text=True,
+                               timeout=10, env=env)
+            out += [(w, name(w)) for w in r.stdout.split()]
+        if not out and self.window_hint:
+            r = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", f"^{re.escape(self.window_hint)}"],
+                               capture_output=True, text=True, timeout=10, env=env)
+            out = [(w, name(w)) for w in r.stdout.split()]
+        return [(w, t) for w, t in out if t]
+
     def window_title(self) -> str | None:
         """Title of a visible X11 window belonging to the app (or None)."""
-        for pid in self.running_pids():
-            r = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(pid)], capture_output=True, text=True,
-                               timeout=10, env={**os.environ, "DISPLAY": os.environ.get("DISPLAY", ":0")})
-            for w in r.stdout.split():
-                t = subprocess.run(["xdotool", "getwindowname", w], capture_output=True, text=True, timeout=10).stdout.strip()
-                if t:
-                    return t
-        return None
+        wins = self._windows()
+        return wins[0][1] if wins else None
 
     def selftest(self):
         ok, detail = self.check_connection()
         return {"ok": ok, "detail": detail}
+
+    # -- Side Applications workspace: state, stop, focus, logs, settings, diagnostics
+    _proc: subprocess.Popen | None = None
+
+    def log_path(self) -> Path:
+        return (MODULES_DIR / self.id) / "app.log"
+
+    def _run_file(self) -> Path:
+        return (MODULES_DIR / self.id) / "run.json"
+
+    def _record(self, upd: dict) -> None:
+        f = self._run_file()
+        cur = self.last_run() or {}
+        cur.update(upd)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(cur))
+
+    def last_run(self) -> dict | None:
+        try:
+            return json.loads(self._run_file().read_text())
+        except (OSError, ValueError):
+            return None
+
+    def app_state(self) -> dict:
+        """stopped | starting | running | crashed | not_installed – each from a real check, never assumed."""
+        pids = self.running_pids()
+        run = self.last_run() or {}
+        if self._proc is not None and self._proc.poll() is not None and run.get("pid") == self._proc.pid \
+                and run.get("exit_code") is None:
+            self._record({"ended": time.time(), "exit_code": self._proc.returncode})
+            run = self.last_run() or {}
+        if pids:
+            win = self.window_title()
+            return {"state": "running" if win else "starting", "pids": pids, "window": win,
+                    "since": run.get("started") if run.get("pid") in pids else None}
+        ok, why = self.check_installed()
+        if not ok:
+            return {"state": "not_installed", "detail": why}
+        code = run.get("exit_code")
+        if run.get("stopped_by_jarvis"):
+            return {"state": "stopped", "last_exit": code, "ended": run.get("ended")}
+        if code not in (None, 0) and code != -signal.SIGTERM:
+            return {"state": "crashed", "last_exit": code, "ended": run.get("ended"),
+                    "detail": f"last run ended with exit code {code} – see the log"}
+        return {"state": "stopped", "last_exit": code, "ended": run.get("ended")}
+
+    def stop(self) -> dict:
+        """Ask the app to close (SIGTERM to the app's own processes only – matched exactly, never by name)."""
+        pids = self.running_pids()
+        if not pids:
+            return {"stopped": False, "detail": "not running"}
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        end = time.time() + STOP_WAIT_S
+        while time.time() < end and self.running_pids():
+            time.sleep(0.3)
+        left = self.running_pids()
+        self._record({"ended": time.time(), "stopped_by_jarvis": True,
+                      "exit_code": self._proc.poll() if self._proc is not None else None})
+        if left:
+            return {"stopped": False, "still_running": left,
+                    "detail": f"{self.name} did not close within {STOP_WAIT_S}s (it may be asking to save). Close it in its window."}
+        return {"stopped": True, "pids": pids}
+
+    def focus(self) -> dict:
+        wins = self._windows()
+        if not wins:
+            return {"focused": False, "detail": "no open window"}
+        env = {**os.environ, "DISPLAY": os.environ.get("DISPLAY", ":0")}
+        r = subprocess.run(["xdotool", "windowactivate", wins[-1][0]], capture_output=True, text=True, timeout=10, env=env)
+        return {"focused": r.returncode == 0, "window": wins[-1][1], **({"detail": r.stderr.strip()} if r.returncode else {})}
+
+    def own_logs(self) -> list[Path]:
+        return []
+
+    def logs(self, lines: int = LOG_TAIL) -> dict:
+        out = {"jarvis_capture": {"path": str(self.log_path()), "lines": _tail(self.log_path(), lines)}}
+        for p in self.own_logs():
+            out[p.name] = {"path": str(p), "lines": _tail(p, lines)}
+        return out
+
+    def app_settings(self) -> dict:
+        return {}
+
+    def diagnose(self) -> dict:
+        ok, why = self.check_installed()
+        return {"checks": [{"name": "Installed", "ok": ok, "detail": why}]}
 
 
 # ----------------------------------------------------------------------------- BO2 PS4 Injector
@@ -177,6 +308,7 @@ class Bo2Injector(DesktopApp):
     requirements = "PS4 with GoldHEN; Python 3.11+, PySide6 (in the tool's own .venv); Qt system libraries"
     agent = "ps4_tools"
     launch_tool = "open_bo2_injector"
+    window_hint = "BO2 PS4 Injector"
     repo_url = "https://github.com/XlHomicide/Black-ops2-injector-for-kali-linux-.git"
     default_dir = "~/Black-ops2-injector-for-kali-linux-"
 
@@ -235,6 +367,56 @@ class Bo2Injector(DesktopApp):
             raise ModuleError(f"Install finished but the check failed: {why}")
         return {"installed": self.version(), "path": str(path)}
 
+    def _config(self) -> tuple[Path | None, dict]:
+        """The injector's own config, in its own search order: $BO2INJECT_CONFIG, user file, bundled default."""
+        for p in (os.environ.get("BO2INJECT_CONFIG"), Path.home() / ".config/bo2-injector/config.toml",
+                  self.path() / "config/config.toml"):
+            if p and Path(p).exists():
+                try:
+                    return Path(p), tomllib.loads(Path(p).read_text())
+                except (OSError, tomllib.TOMLDecodeError) as exc:
+                    return Path(p), {"_error": f"cannot read: {exc}"}
+        return None, {}
+
+    def own_logs(self):
+        state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "bo2-injector"
+        return [p for p in (state / "injector.log",) if p.exists()]
+
+    def app_settings(self):
+        path, cfg = self._config()
+        games = {k: {"name": v.get("name", k), "title_ids": v.get("title_ids", []),
+                     "supported_versions": v.get("supported_versions", [])} for k, v in (cfg.get("games") or {}).items()}
+        state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "bo2-injector"
+        hist = state / "history.jsonl"
+        return {"config_file": str(path) if path else None, "error": cfg.get("_error"),
+                "console": cfg.get("console", {}), "ps4debug": cfg.get("ps4debug", {}), "games": games,
+                "menu_library": cfg.get("menu_library") or str(self.path() / "library"),
+                "history_entries": sum(1 for _ in open(hist, errors="replace")) if hist.exists() else 0,
+                "note": "Edited inside the injector (its Settings tab saves to the config file above)."}
+
+    def diagnose(self):
+        res = super().diagnose()
+        path, cfg = self._config()
+        res["checks"].append({"name": "Config", "ok": bool(path) and "_error" not in cfg,
+                              "detail": cfg.get("_error") or (str(path) if path else "no config file")})
+        host = (cfg.get("console") or {}).get("host", "")
+        if not host:
+            res["checks"].append({"name": "Console", "ok": None, "detail": "No PS4 IP set yet – set it in the injector's Settings."})
+            return res
+        ok, _ = self.check_installed()
+        if not ok:
+            return res
+        # the injector's own read-only probe: reachability, GoldHEN, ps4debug, running game Title ID / version
+        try:
+            r = subprocess.run([str(self.path() / self.launcher), "status"], cwd=self.path(), capture_output=True,
+                               text=True, timeout=120, stdin=subprocess.DEVNULL)
+            text = (r.stdout + ("\n" + r.stderr if r.stderr else "")).strip()
+            res["checks"].append({"name": f"Console {host} (injector's own status probe)", "ok": r.returncode == 0,
+                                  "detail": text[-3000:] or f"exit code {r.returncode}"})
+        except subprocess.TimeoutExpired:
+            res["checks"].append({"name": f"Console {host}", "ok": False, "detail": "status probe timed out after 120s"})
+        return res
+
     def instructions(self):
         return ("Open it from here or ask JARVIS to open the BO2 injector; then connect to your PS4 inside the tool. "
                 "Compiling .gsc source needs gsc-tool (see the tool's README) – JARVIS does not build it.")
@@ -255,6 +437,7 @@ class AriseRtm(DesktopApp):
     requirements = "PS4 with GoldHEN, FW 14.00/14.02, GTA V 1.57; .NET 8 SDK only to (re)build"
     agent = "ps4_tools"
     launch_tool = "open_arise_rtm"
+    window_hint = "Arise Outfit RTM"
     repo_url = "https://github.com/XlHomicide/RTM-tool-for-kali-.git"
     default_dir = "~/RTM-tool-for-kali-"
 
@@ -316,6 +499,41 @@ class AriseRtm(DesktopApp):
                    "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "AVALONIA_TELEMETRY_OPTOUT": "1"}
             run_logged(["bash", str(path / "build.sh"), "publish"], progress, env=env, timeout=5400)
         return {"updated": f"{before} → {self.version()}"}
+
+    def _presets_dir(self) -> Path:
+        return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "arise-outfit-rtm" / "presets"
+
+    def _profile_dir(self) -> Path:
+        built = self.path() / "publish/profile"     # the app loads profile/ next to its executable
+        return built if built.exists() else self.path() / "profile"
+
+    def app_settings(self):
+        prof = self._profile_dir()
+        game = {}
+        try:
+            for line in (prof / "game.ini").read_text(errors="replace").splitlines():
+                if "=" in line and not line.lstrip().startswith((";", "#")):
+                    k, v = line.split("=", 1)
+                    game[k.strip()] = v.strip()
+        except OSError:
+            pass
+        pre = self._presets_dir()
+        presets = sorted(p.stem for p in pre.glob("*")) if pre.exists() else []
+        payload = self.path() / "publish/payload/ps4debug.bin"
+        return {"profile_dir": str(prof), "game": game, "offsets_file": (prof / "offsets.ini").exists(),
+                "presets_dir": str(pre), "presets": presets, "payload": str(payload) if payload.exists() else None,
+                "note": "The PS4 IP is typed in the tool's window each session; presets are saved by the tool itself."}
+
+    def diagnose(self):
+        res = super().diagnose()
+        prof = self._profile_dir()
+        for f in ("game.ini", "offsets.ini"):
+            res["checks"].append({"name": f"Profile {f}", "ok": (prof / f).exists(), "detail": str(prof / f)})
+        payload = self.path() / "publish/payload/ps4debug.bin"
+        res["checks"].append({"name": "ps4debug payload", "ok": payload.exists(), "detail": str(payload)})
+        res["checks"].append({"name": "Console", "ok": None,
+                              "detail": "The console connection is made inside the tool (Connect PS4) – JARVIS does not probe it."})
+        return res
 
     def instructions(self):
         return ("Open it from here or ask JARVIS to open the Arise tool; connect to your PS4 inside the tool. "
