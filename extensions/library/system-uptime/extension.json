@@ -1,0 +1,15 @@
+{
+  "id": "system-uptime",
+  "name": "System Uptime & Load",
+  "description": "Reports how long the computer has been running and the current load, with a plain-language health verdict.",
+  "version": "1.0.0",
+  "author": "JARVIS core team",
+  "category": "monitoring",
+  "permissions": ["system.read"],
+  "entry": "main.py",
+  "dependencies": {"python": [], "extensions": []},
+  "compatibility": {"jarvis": ">=0.1.0", "python": ">=3.11", "os": "linux"},
+  "tools": [{"name": "uptime_report", "description": "Uptime, load and a health verdict"}],
+  "install": "No configuration required.",
+  "security": "Read-only access to system metrics via api.system_snapshot(). No network, files or shell."
+}

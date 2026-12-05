@@ -26,6 +26,29 @@ from core.events import bus
 from database.db import db, now
 
 STAGING = settings.data_dir / "staging"
+VERIFY_MARKER = settings.data_dir / "pending_verification.json"
+CHANNELS = {
+    "stable": "Latest release tag (v*) – recommended",
+    "beta": "origin/beta branch – pre-release testing",
+    "development": "origin/main – newest code, least tested",
+}
+POLICIES = {
+    "notify": "Check for updates and notify the owner (default).",
+    "download": "Check and pre-fetch updates; owner applies them.",
+    "auto": "Apply validated stable updates automatically (only in autonomy mode 3; staged tests + rollback still apply).",
+}
+
+
+def channel() -> str:
+    from backend.services import kv
+    c = kv.get("update_channel", "stable")
+    return c if c in CHANNELS else "stable"
+
+
+def policy() -> str:
+    from backend.services import kv
+    p = kv.get("update_policy", "notify")
+    return p if p in POLICIES else "notify"
 
 
 def git(*args: str, cwd: Path = ROOT_DIR, timeout: int = 120) -> tuple[int, str]:
@@ -47,27 +70,44 @@ class Updater:
         return {"version": VERSION, "commit": commit if rc == 0 else None, "branch": branch if rc2 == 0 else None,
                 "dirty": bool(dirty.strip()) if rc3 == 0 else None}
 
-    def status(self, refresh: bool = True) -> dict:
-        if not refresh and self._last_status:
+    def channel_target(self, ch: str | None = None) -> str | None:
+        """Git ref that represents the newest version on a channel (after fetch)."""
+        ch = ch or channel()
+        if ch == "stable":
+            rc, tags = git("tag", "-l", "v*", "--sort=-v:refname")
+            return tags.splitlines()[0].strip() if rc == 0 and tags.strip() else None
+        ref = "origin/beta" if ch == "beta" else "origin/main"
+        rc, _ = git("rev-parse", "--verify", "--quiet", ref)
+        return ref if rc == 0 else None
+
+    def status(self, refresh: bool = True, channel: str | None = None) -> dict:
+        if not refresh and self._last_status and not channel:
             return self._last_status
         cur = self.current()
-        out = {**cur, "remote": None, "behind": 0, "ahead": 0, "available": False, "checked_at": time.time()}
+        ch = channel or globals()["channel"]()
+        out = {**cur, "channel": ch, "policy": policy(), "channels": CHANNELS, "policies": POLICIES, "target": None,
+               "remote": None, "behind": 0, "ahead": 0, "available": False, "checked_at": time.time()}
         rc, remote = git("remote", "get-url", "origin")
         if rc != 0:
             out["error"] = "No git remote 'origin' configured"
         else:
             out["remote"] = remote
-            rc, msg = git("fetch", "--quiet", "origin", timeout=60)
+            rc, msg = git("fetch", "--quiet", "--tags", "origin", timeout=60)
             if rc != 0:
                 out["error"] = f"git fetch failed: {msg[-300:]}"
             else:
-                rc, counts = git("rev-list", "--left-right", "--count", f"HEAD...origin/{cur['branch']}")
-                if rc == 0:
-                    ahead, behind = (int(x) for x in counts.split())
-                    out.update(ahead=ahead, behind=behind, available=behind > 0)
-                    if behind:
-                        rc, log = git("log", "--oneline", f"HEAD..origin/{cur['branch']}", "-n", "20")
-                        out["changes"] = log.splitlines()
+                target = self.channel_target(ch)
+                out["target"] = target
+                if not target:
+                    out["error"] = f"No {ch} version published yet ({CHANNELS[ch]})"
+                else:
+                    rc, counts = git("rev-list", "--left-right", "--count", f"HEAD...{target}")
+                    if rc == 0:
+                        ahead, behind = (int(x) for x in counts.split())
+                        out.update(ahead=ahead, behind=behind, available=behind > 0)
+                        if behind:
+                            rc, log = git("log", "--oneline", f"HEAD..{target}", "-n", "20")
+                            out["changes"] = log.splitlines()
         out["pending_upgrades"] = self.list_upgrades()
         self._last_status = out
         bus.publish("updates.status", out)
@@ -103,7 +143,7 @@ class Updater:
         cur = self.current()
         if cur["dirty"]:
             raise RuntimeError("Working tree has uncommitted changes; commit or stash them before updating.")
-        target = ref or f"origin/{cur['branch']}"
+        target = ref or self.channel_target() or f"origin/{cur['branch']}"
         uid = db.insert("updates", from_version=f"{VERSION} ({cur['commit']})", to_version=target, kind=kind,
                         status="running", log="", created_at=now())
         lines: list[str] = []
@@ -129,13 +169,16 @@ class Updater:
             backup = db.backup()
             db.update("updates", uid, backup_path=str(backup))
             self._log(uid, lines, f"Database backed up to {backup.name}; rollback point {prev}")
-            rc, msg = git("merge", "--ff-only", target) if kind == "update" else git("merge", "--no-edit", target)
+            rc, msg = git("merge", "--ff-only", target) if kind == "update" else \
+                git("-c", "user.name=JARVIS", "-c", "user.email=jarvis@localhost", "merge", "--no-edit", target)
             if rc:
                 raise RuntimeError(f"merge failed: {msg}")
             from database.db import db as live_db
             v = live_db.migrate()
-            self._log(uid, lines, f"Applied. Schema version {v}. Restarting service.")
+            self._log(uid, lines, f"Applied. Schema version {v}. Restarting service; health will be verified after restart.")
             db.update("updates", uid, status="applied")
+            VERIFY_MARKER.write_text(json.dumps({"update_id": uid, "prev": prev, "backup": str(backup), "starts": 0,
+                                                 "created": time.time()}))
             self._schedule_restart()
             return {"ok": True, "id": uid, "log": lines}
         except Exception as exc:
@@ -169,6 +212,47 @@ class Updater:
     def _schedule_restart(self) -> None:
         subprocess.Popen(["bash", "-c", "sleep 2; systemctl --user restart jarvis.service"],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    # ------------------------------------------------------------ post-restart verification
+    def verify_after_restart(self) -> dict | None:
+        """Called by the core at startup. If an update was just applied, verify health or roll back."""
+        if not VERIFY_MARKER.exists():
+            return None
+        m = json.loads(VERIFY_MARKER.read_text())
+        problems = []
+        if not db.integrity_ok():
+            problems.append("database integrity check failed")
+        from core.orchestration.registry import registry
+        core_agents = {"system", "files", "research", "developer", "personal", "market", "evolution"}
+        if missing := core_agents - set(registry.agents):
+            problems.append(f"agents missing: {sorted(missing)}")
+        if len(registry.tools) < 60:
+            problems.append(f"only {len(registry.tools)} tools registered")
+        VERIFY_MARKER.unlink(missing_ok=True)
+        uid = m.get("update_id")
+        if problems:
+            self._auto_rollback(m, "; ".join(problems))
+            return {"verified": False, "problems": problems, "rolled_back_to": m.get("prev")}
+        if uid:
+            db.update("updates", uid, status="verified")
+        bus.publish("updates.verified", {"id": uid})
+        try:
+            from evolution import history
+            history.record("upgrade", f"Update #{uid} verified healthy after restart", ref=f"update:{uid}", outcome="verified")
+        except Exception:
+            pass
+        return {"verified": True, "update_id": uid}
+
+    def _auto_rollback(self, m: dict, reason: str) -> None:
+        git("reset", "--hard", m["prev"])
+        if m.get("backup") and Path(m["backup"]).exists():
+            db.restore(Path(m["backup"]))
+        if m.get("update_id"):
+            db.update("updates", m["update_id"], status="rolled_back_auto")
+        from backend.services.notifications import notify
+        notify("Update rolled back", f"Post-restart health check failed ({reason}). Restored {m['prev']}.", level="critical",
+               category="updates")
+        self._schedule_restart()
 
     def history(self) -> list[dict]:
         return db.query("SELECT * FROM updates ORDER BY id DESC LIMIT 50")

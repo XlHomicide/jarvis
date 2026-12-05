@@ -28,3 +28,5 @@ desktop/out/
 
 # local-only reports (contain personal file listings)
 docs/CLEANUP_REPORT.md
+.jarvis-test-data/
+.pytest_cache/

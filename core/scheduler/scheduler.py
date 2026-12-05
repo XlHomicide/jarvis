@@ -89,6 +89,10 @@ class Scheduler:
                     asyncio.create_task(self._run("watchlist", info.check_watchlist))
                 if kv.get("calendar_ics_urls") and self._every("calendar", 30 * 60):
                     asyncio.create_task(self._run("calendar", personal.sync_ics, kv.get("calendar_ics_urls")))
+                if self._every("capabilities", 3600):
+                    asyncio.create_task(self._run("capabilities", self._evolution_hourly))
+                if self._every("maintenance", 24 * 3600):
+                    asyncio.create_task(self._run("maintenance", self._maintenance))
                 if self._every("housekeeping", 24 * 3600):
                     await self._run("housekeeping", lambda: (files.empty_recycle(30), db.backup(), _prune_backups()))
             except Exception:
@@ -110,11 +114,55 @@ class Scheduler:
 
     def _check_updates(self) -> None:
         from backend.services.notifications import notify
-        from updater.manager import updater
+        from evolution import autonomy
+        from updater.manager import policy, updater
         st = updater.status()
-        if st.get("available"):
-            notify("Update available", f"{st['behind']} new commit(s) for JARVIS. Review in Updates.",
-                   category="updates")
+        if not st.get("available"):
+            return
+        pol = policy()
+        if pol == "auto" and st["channel"] == "stable" and autonomy.mode() == 3:
+            res = updater.apply(st["target"])
+            notify("JARVIS updated" if res.get("ok") else "Automatic update failed",
+                   f"{st['target']}: " + ("applied, verifying after restart" if res.get("ok") else res.get("error", "")),
+                   level="info" if res.get("ok") else "warning", category="updates")
+            return
+        notify("Update available", f"{st['behind']} new commit(s) on the {st['channel']} channel ({st['target']}). "
+               "Review in Evolution → Updates.", category="updates")
+
+    def _evolution_hourly(self) -> None:
+        """Keep the capability registry truthful and catch tampered extensions."""
+        from backend.services.notifications import notify
+        from evolution import capabilities, extensions, history, improvement
+        improvement.revisit_due()
+        for e in extensions.installed():
+            if e["status"] == "installed" and not e["integrity_ok"]:
+                extensions.set_enabled(e["id"], False)
+                history.record("bug", f"Extension {e['id']} disabled: files changed since installation",
+                               ref=e["id"], outcome="disabled")
+                notify("Extension disabled", f"{e['name']} failed its integrity check and was disabled.",
+                       level="warning", category="security")
+        capabilities.discover()
+
+    def _maintenance(self) -> None:
+        """Low-risk maintenance – only in autonomy modes 3 and 4."""
+        from evolution import autonomy, history, testing
+        if not autonomy.policy()["maintenance"]:
+            return
+        from backend.services.notifications import notify
+        from diagnostics import engine as diag
+        from updater.manager import updater
+        report = diag.run()
+        deps = updater.check_dependencies()
+        t0 = time.time()
+        run = testing.record_run("jarvis-core", "core", [testing.run_core_suite()], t0)
+        failing = [{"key": k, **c} for k, c in report["results"].items() if c.get("status") == "error"]
+        history.record("analysis", "Scheduled maintenance", {"diagnostics_failed": [c.get("key") for c in failing],
+                       "deps_consistent": deps["consistent"], "outdated": len(deps["outdated"]),
+                       "core_tests": run["passed"]}, outcome="completed")
+        if failing or not run["passed"] or not deps["consistent"]:
+            notify("Maintenance found problems", f"{len(failing)} diagnostic issue(s); core tests "
+                   f"{'passed' if run['passed'] else 'FAILED'}; dependencies {'ok' if deps['consistent'] else 'inconsistent'}.",
+                   level="warning", category="maintenance")
 
 
 def _prune_backups(keep: int = 14) -> None:

@@ -110,6 +110,40 @@ MIGRATIONS: list[str] = [
     );
     CREATE TABLE diagnostics_runs (id INTEGER PRIMARY KEY, results TEXT NOT NULL, created_at REAL NOT NULL);
     """,
+    # 2 — Evolution Engine
+    """
+    CREATE TABLE capabilities (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, description TEXT, version TEXT,
+        status TEXT NOT NULL, dependencies TEXT, permissions TEXT, test_coverage TEXT, compatibility TEXT,
+        source TEXT, limitations TEXT, verified_at REAL, updated_at REAL NOT NULL
+    );
+    CREATE TABLE extensions (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, version TEXT NOT NULL, category TEXT, author TEXT,
+        status TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, path TEXT NOT NULL, manifest TEXT NOT NULL,
+        sha256 TEXT, permissions_granted TEXT, previous_version TEXT, previous_path TEXT, source TEXT,
+        last_test_run INTEGER, installed_at REAL NOT NULL, updated_at REAL NOT NULL
+    );
+    CREATE TABLE test_runs (
+        id INTEGER PRIMARY KEY, target TEXT NOT NULL, target_kind TEXT NOT NULL, passed INTEGER NOT NULL,
+        results TEXT NOT NULL, duration_ms INTEGER, created_at REAL NOT NULL
+    );
+    CREATE TABLE proposals (
+        id INTEGER PRIMARY KEY, title TEXT NOT NULL, description TEXT, reason TEXT, benefit TEXT, plan TEXT,
+        modules TEXT, dependencies TEXT, permissions TEXT, security_impact TEXT, testing TEXT,
+        complexity TEXT, risk TEXT, priority INTEGER, evidence TEXT, status TEXT NOT NULL DEFAULT 'proposed',
+        source TEXT, revisit_after REAL, decided_by TEXT, decided_at REAL, created_at REAL NOT NULL, updated_at REAL NOT NULL
+    );
+    CREATE TABLE dev_tasks (
+        id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, goal TEXT, status TEXT NOT NULL,
+        branch TEXT, workspace TEXT, target TEXT, proposal_id INTEGER, log TEXT, result TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL
+    );
+    CREATE TABLE dev_history (
+        id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, details TEXT, ref TEXT,
+        outcome TEXT, created_at REAL NOT NULL
+    );
+    CREATE INDEX idx_dev_history_kind ON dev_history(kind, created_at);
+    """,
 ]
 
 

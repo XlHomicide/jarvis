@@ -40,7 +40,19 @@ WEB_DIR = ROOT_DIR / "web" / "frontend"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.migrate()
+    _ = settings.desktop_token, settings.jwt_secret  # create local secrets (0600) on first start
     bus.bind_loop(asyncio.get_running_loop())
+    from evolution import capabilities, extensions
+    ext = extensions.load_all()
+    if ext["errors"]:
+        log.warning("extensions failed to load: %s", ext["errors"])
+    verified = updater.verify_after_restart()
+    if verified:
+        log.info("post-update verification: %s", verified)
+    try:
+        capabilities.discover()
+    except Exception:
+        log.exception("capability discovery failed")
     scheduler.start()
     log.info("JARVIS core %s started on %s:%s", VERSION, settings.host, settings.port)
     notifications.notify("JARVIS online", f"Core v{VERSION} started.", category="system", desktop=False)
@@ -814,6 +826,12 @@ def status(p: Principal = Auth):
                          "telephony": telephony.configured(), "email": bool(config.get("imap_host"))},
         "model": engine.model(),
     }
+
+
+# ------------------------------------------------------------------ evolution engine
+from backend.api.evolution_routes import router as evolution_router  # noqa: E402  (needs principal/local_only above)
+
+app.include_router(evolution_router)
 
 
 # ------------------------------------------------------------------ static web app

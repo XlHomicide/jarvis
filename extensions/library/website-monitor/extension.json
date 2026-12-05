@@ -1,0 +1,19 @@
+{
+  "id": "website-monitor",
+  "name": "Website Monitor",
+  "description": "Checks whether websites are up, measures response time, and keeps a watch list with change alerts.",
+  "version": "1.0.0",
+  "author": "JARVIS core team",
+  "category": "monitoring",
+  "permissions": ["network", "notify"],
+  "entry": "main.py",
+  "dependencies": {"python": [], "extensions": []},
+  "compatibility": {"jarvis": ">=0.1.0", "python": ">=3.11", "os": "linux"},
+  "tools": [
+    {"name": "website_check", "description": "Check one URL"},
+    {"name": "website_watch", "description": "Add/remove URLs on the watch list"},
+    {"name": "website_check_all", "description": "Check all watched URLs and alert on state changes"}
+  ],
+  "install": "No configuration required. Add sites with website_watch.",
+  "security": "Outbound HTTP GET to public addresses only (private/local networks are blocked by JARVIS). Sends notifications on outages."
+}

@@ -37,7 +37,17 @@ class Tool:
     parameters: dict
     handler: Callable[..., Any]
     risk: str | Callable[[dict], tuple[str, str]] = "safe"
-    local_approval_only: bool = False  # e.g. sudo / software install: approve from the desktop only
+    # e.g. sudo / software install: approve from the desktop only. May be a per-call predicate.
+    local_approval_only: bool | Callable[[dict], bool] = False
+    extension: str | None = None  # set for tools provided by an installed extension
+
+    def requires_local(self, args: dict) -> bool:
+        if callable(self.local_approval_only):
+            try:
+                return bool(self.local_approval_only(args))
+            except Exception:
+                return True  # fail closed
+        return bool(self.local_approval_only)
 
     def assess(self, args: dict) -> tuple[str, str]:
         if callable(self.risk):
@@ -69,7 +79,7 @@ class Registry:
         return a
 
     def tool(self, agent: str, name: str, description: str, parameters: dict | None = None,
-             risk: str | Callable = "safe", local_approval_only: bool = False):
+             risk: str | Callable = "safe", local_approval_only: bool | Callable = False):
         params = parameters or {"type": "object", "properties": {}}
         params.setdefault("type", "object")
         params.setdefault("properties", {})
@@ -149,7 +159,7 @@ class Registry:
         if ap["status"] != "pending":
             raise ValueError(f"Approval already {ap['status']}")
         tool = self.tools.get(ap["action"])
-        if approve and tool and tool.local_approval_only and not principal.is_local:
+        if approve and tool and tool.requires_local(ap["params"]) and not principal.is_local:
             raise PermissionError("This action (privileged) can only be approved from the desktop app.")
         if not approve:
             db.update("approvals", aid, status="rejected", decided_at=now(), decided_by=principal.username)
