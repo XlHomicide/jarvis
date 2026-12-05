@@ -35,7 +35,8 @@ def test_evolution_endpoints():
 
 def test_remote_cannot_escalate():
     from security import auth
-    auth.create_user("remoteowner", "remote-password-123")
+    if not auth.db.one("SELECT 1 FROM users WHERE username='remoteowner'"):
+        auth.create_user("remoteowner", "remote-password-123")
     tok = auth.issue_token("remoteowner", "owner", "remote")
     R = {"Authorization": f"Bearer {tok}"}
     with TestClient(app, client=("100.64.0.9", 5000)) as c:

@@ -21,6 +21,7 @@ import ast
 import importlib.util
 import json
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -236,6 +237,7 @@ def check_performance(stages: list[dict], budget_s: float = 60) -> dict:
 def run_core_suite(tree: Path = ROOT_DIR, timeout: int = 900) -> dict:
     """Regression: the full JARVIS test suite against ``tree`` with an isolated data dir."""
     data = tree / ".jarvis-test-data"
+    shutil.rmtree(data, ignore_errors=True)  # every run starts from a clean database
     t0 = time.time()
     try:
         p = sandbox.run([PY, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "tests"], tree, timeout=timeout,
