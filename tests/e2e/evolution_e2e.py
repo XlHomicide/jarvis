@@ -74,11 +74,11 @@ def s1():
     d = api("POST", "/api/evolution/discover")
     tools = api("GET", "/api/evolution/capabilities?kind=tool")
     agents = api("GET", "/api/agents")
-    n_live = sum(len(a["tools"]) for a in agents)
-    assert len(tools) == n_live, (len(tools), n_live)
+    live = {t["name"] for a in agents for t in a["tools"]}   # agents may share tools → compare unique names
+    assert {t["name"] for t in tools} == live, sorted(live ^ {t["name"] for t in tools})
     openai = next(x for x in api("GET", "/api/evolution/capabilities?kind=integration") if x["id"] == "integration:openai")
     assert openai["status"] == "active"
-    return f"{d['discovery']['total']} capabilities; {len(tools)} tools match registry; OpenAI active"
+    return f"{d['discovery']['total']} capabilities; {len(tools)} tools match the live registry exactly; OpenAI active"
 
 
 @scenario(2, "Self-analysis produces evidence-based proposals (OpenAI)")
@@ -104,6 +104,9 @@ def s3():
 
 @scenario(4, "Extension Factory generates and validates a real extension (OpenAI + sandbox)")
 def s4():
+    for e in api("GET", "/api/evolution/extensions"):
+        if e["id"] == "text-toolkit" and e["status"] == "installed":
+            tool_result(api("POST", f"/api/evolution/extensions/{e['id']}/remove"))
     r = tool_result(wait_job(api("POST", "/api/evolution/extensions/create", json={
         "request": "A 'text toolkit' extension with tools: word_stats (word/char/sentence counts and reading time for a text) "
                    "and slugify_text (URL slug). Pure computation, no permissions needed.", "category": "ai-tool"})))
@@ -126,11 +129,18 @@ def s5():
     schema = next(a for a in api("GET", "/api/agents") for x in a["tools"] if x["name"] == t)
     used = api("POST", "/api/tools/execute", json={"tool": t, "args": args})
     assert used["ok"], used
-    return f"approval #{ctx['approvals'][-1]} → installed {out['installed']}; {t} → {json.dumps(used['result'])[:160]}"
+    rm = tool_result(api("POST", f"/api/evolution/extensions/{out['installed']}/remove"))
+    gone = api("POST", "/api/tools/execute", json={"tool": t, "args": args})
+    assert not gone["ok"] and "Unknown tool" in gone["error"]
+    return (f"approval #{ctx['approvals'][-2]} → installed {out['installed']}; {t} → {json.dumps(used['result'])[:160]}; "
+            f"removed via approval #{ctx['approvals'][-1]} (tool gone)")
 
 
 @scenario(6, "Agent Factory designs, builds, activates and delegates to a new agent")
 def s6():
+    for e in api("GET", "/api/evolution/extensions"):
+        if e["category"] == "agent" and e["status"] == "installed" and e["source"].startswith("generated:"):
+            tool_result(api("POST", f"/api/evolution/extensions/{e['id']}/remove"))
     d = tool_result(wait_job(api("POST", "/api/evolution/agents/design", json={
         "request": "A 'Study Coach' agent that turns notes into flashcards and quizzes using AI, saving decks in its storage."})))
     assert d["proposal_id"] and d["spec"]["new_tools"]
@@ -143,7 +153,9 @@ def s6():
     deleg = tool_result(wait_job(api("POST", "/api/evolution/agents/coordinate", json={
         "agents": [key], "task": "Make a 3-card flashcard deck called 'photosynthesis' from: Photosynthesis converts light energy into chemical energy. It happens in chloroplasts. Oxygen is released."})))
     ctx["agent_ext"] = inst["installed"]
-    return f"proposal #{d['proposal_id']} → task #{b['task_id']} → agent '{key}' ({inst['installed']}); actions={deleg['actions']}; reply: {deleg['result'][:160]}"
+    tool_result(api("POST", f"/api/evolution/extensions/{inst['installed']}/remove"))
+    assert key not in {a["key"] for a in api("GET", "/api/evolution/agents")}
+    return f"(removed afterwards) proposal #{d['proposal_id']} → task #{b['task_id']} → agent '{key}' ({inst['installed']}); actions={deleg['actions']}; reply: {deleg['result'][:160]}"
 
 
 @scenario(7, "Marketplace: install trusted library extension, verify integrity, use it (update/rollback: tests/test_evolution.py)")

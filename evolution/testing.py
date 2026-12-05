@@ -219,7 +219,7 @@ def check_api(root: Path, manifest: dict) -> dict:
     declared = {t["name"] for t in manifest.get("tools", [])}
     got = {t["name"] for t in summary["tools"]}
     missing = declared - got
-    ok = bool(got or summary.get("agent")) and not missing
+    ok = bool(got or summary.get("agents")) and not missing
     return _stage("api", ok, f"registered {len(got)} tool(s)" + (f"; missing declared: {sorted(missing)}" if missing else ""),
                   {**summary, "load_ms": int((time.time() - t0) * 1000)})
 
