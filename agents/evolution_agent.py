@@ -35,6 +35,23 @@ def _install_risk(a):
     return extensions.install_risk(m)
 
 
+def _install_needs_desktop(a) -> bool:
+    """External code or sensitive permissions: approval only at the computer itself (fails closed)."""
+    from pathlib import Path
+    from evolution import extensions, testing
+    from evolution.development import get_task
+    try:
+        if a.get("task_id"):
+            m = extensions.load_manifest(Path(get_task(int(a["task_id"]))["workspace"]))
+        elif a.get("source", "library") == "library":
+            m = extensions.load_manifest(extensions.LIBRARY / a["extension_id"])
+        else:
+            return True
+    except Exception:
+        return True
+    return bool(set(m.get("permissions", [])) & testing.SENSITIVE_PERMISSIONS)
+
+
 # ---------------------------------------------------------------- self-awareness
 @registry.tool(E, "inspect_capabilities", "Re-discover and report everything JARVIS can currently do (verified capability registry).")
 def inspect_capabilities(a):
@@ -136,7 +153,7 @@ def validate_extension(a):
 
 @registry.tool(E, "install_extension", "Install an extension (from a validated workspace task, the trusted library, or a repository). Approval per permissions & autonomy.",
                _p(task_id=I, extension_id=S, source={"type": "string", "description": "'library' or repository index URL"}),
-               risk=_install_risk)
+               risk=_install_risk, local_approval_only=_install_needs_desktop)
 def install_extension(a, ctx):
     from evolution import extensions, factory
     if a.get("task_id"):
@@ -146,7 +163,8 @@ def install_extension(a, ctx):
 
 
 @registry.tool(E, "update_extension", "Update an installed extension to the newest version in its source (validated; previous version kept for rollback).",
-               _p(["extension_id"], extension_id=S, source=S), risk=lambda a: _install_risk({**a, "source": a.get("source", "library")}))
+               _p(["extension_id"], extension_id=S, source=S), risk=lambda a: _install_risk({**a, "source": a.get("source", "library")}),
+               local_approval_only=lambda a: _install_needs_desktop({**a, "source": a.get("source", "library")}))
 def update_extension(a, ctx):
     from evolution import extensions
     folder, _ = extensions.stage_from_marketplace(a["extension_id"], a.get("source", "library"))

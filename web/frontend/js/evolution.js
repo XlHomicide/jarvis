@@ -25,6 +25,8 @@ async function call(fn, okMsg) {
 const table = (cols, rows) => h("table", { class: "table" }, h("tr", {}, cols.map((c) => h("th", { class: c.hideSm ? "hide-sm" : "" }, c.label))),
   rows.map((r) => h("tr", {}, cols.map((c) => h("td", { class: c.hideSm ? "hide-sm" : "" }, c.render ? c.render(r) : (r[c.key] ?? ""))))));
 const kv = (pairs) => h("div", { class: "col" }, pairs.map(([k, v]) => h("div", { class: "row" }, h("span", { class: "muted", style: { minWidth: "150px" } }, k), h("span", {}, v))));
+// replaceChildren() renders null/false as text – filter them out first
+const set = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
 const pre = (text) => h("pre", { class: "out" }, typeof text === "string" ? text : JSON.stringify(text, null, 2));
 
 export async function evolution(root) {
@@ -38,8 +40,9 @@ export async function evolution(root) {
 
   const jobs = {};
   function showJobs() {
-    const list = Object.values(jobs).slice(-4).reverse();
-    jobsBox.replaceChildren(...list.map((j) => h("div", { class: "card", style: { padding: "10px 14px", marginBottom: "8px" } },
+    const now = Date.now() / 1000;   // running jobs + those finished in the last 2 minutes
+    const list = Object.values(jobs).filter((j) => j.status === "running" || (j.finished && now - j.finished < 120)).slice(-4).reverse();
+    set(jobsBox, ...list.map((j) => h("div", { class: "card", style: { padding: "10px 14px", marginBottom: "8px" } },
       h("div", { class: "row" }, st(j.status), h("b", {}, j.title), h("span", { class: "muted" }, j.error || (j.line || "")),
         h("span", { style: { marginLeft: "auto" } }, j.status !== "running" ? btn("Dismiss", () => { delete jobs[j.id]; showJobs(); }, "sm") : "")))));
   }
@@ -51,8 +54,8 @@ export async function evolution(root) {
 
   async function render() {
     tabs.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.t === tab));
-    body.replaceChildren(card(null, empty("Loading…")));
-    try { await RENDER[tab](body); } catch (e) { body.replaceChildren(card("Error", h("div", { class: "muted" }, e.message))); }
+    set(body, card(null, empty("Loading…")));
+    try { await RENDER[tab](body); } catch (e) { set(body, card("Error", h("div", { class: "muted" }, e.message))); }
   }
 
   const RENDER = {
@@ -61,7 +64,7 @@ export async function evolution(root) {
       const s = o.capabilities.summary;
       const counts = ["tool", "agent", "extension", "integration"].map((k) => h("div", { class: "card" },
         h("h3", {}, k + "s"), h("div", { class: "stat" }, s[k]?.active ?? 0, h("small", {}, `/ ${s[k]?.total ?? 0} active`))));
-      el.replaceChildren(
+      set(el, 
         h("div", { class: "grid g4" }, counts),
         h("div", { class: "grid g2", style: { marginTop: "16px" } },
           card("Autonomy", h("div", { class: "col" }, h("div", { class: "stat" }, `Mode ${o.autonomy.mode}`, h("small", {}, o.autonomy.name)),
@@ -90,7 +93,7 @@ export async function evolution(root) {
           { name: "priority", label: "Priority (1 = highest)", value: "3", type: "number" }]);
         if (f && await call(() => post("/api/evolution/proposals", { ...f, priority: Number(f.priority) || 3 }), "Added")) render();
       };
-      el.replaceChildren(h("div", { class: "row", style: { marginBottom: "12px" } }, btn("Add proposal", add), btn("Analyse JARVIS", analyse, "primary")),
+      set(el, h("div", { class: "row", style: { marginBottom: "12px" } }, btn("Add proposal", add), btn("Analyse JARVIS", analyse, "primary")),
         ps.length ? h("div", { class: "col" }, ps.map((p) => card(null, h("div", { class: "col" },
           h("div", { class: "row wrap" }, h("b", {}, `#${p.id} ${p.title}`), st(p.status), pill(`P${p.priority ?? "?"}`), pill(`risk ${p.risk || "?"}`, p.risk === "high" ? "error" : p.risk === "medium" ? "warning" : "ok"),
             pill(p.complexity || "?"), h("span", { class: "muted" }, p.source || "")),
@@ -109,13 +112,13 @@ export async function evolution(root) {
       const box = h("div");
       const load = async () => {
         const rows = await get(`/api/evolution/capabilities${kind ? `?kind=${kind}` : ""}`);
-        box.replaceChildren(card(`${rows.length} capabilities`, table([{ label: "Capability", render: (r) => h("div", {}, h("b", {}, r.name), h("div", { class: "muted mono" }, r.id)) },
+        set(box, card(`${rows.length} capabilities`, table([{ label: "Capability", render: (r) => h("div", {}, h("b", {}, r.name), h("div", { class: "muted mono" }, r.id)) },
           { label: "Kind", key: "kind", hideSm: true }, { label: "Status", render: (r) => st(r.status) }, { label: "Version", key: "version", hideSm: true },
           { label: "Tests", key: "test_coverage", hideSm: true }, { label: "Notes", render: (r) => r.limitations || r.description || "" }], rows)));
       };
       const sel = h("select", { class: "input", style: { maxWidth: "220px" }, onchange: (e) => { kind = e.target.value; load(); } },
         ["", "tool", "agent", "extension", "integration", "service", "dependency", "module"].map((k) => h("option", { value: k }, k || "All kinds")));
-      el.replaceChildren(h("div", { class: "row", style: { marginBottom: "12px" } }, sel,
+      set(el, h("div", { class: "row", style: { marginBottom: "12px" } }, sel,
         btn("Re-discover", async () => { await call(() => post("/api/evolution/discover"), "Capability registry refreshed"); load(); })), box);
       await load();
     },
@@ -123,7 +126,7 @@ export async function evolution(root) {
     async discovery(el) {
       const [rep, ev] = await Promise.all([post("/api/evolution/discover"), get("/api/evolution/evidence")]);
       const r = rep.report;
-      el.replaceChildren(h("div", { class: "grid g2" },
+      set(el, h("div", { class: "grid g2" },
         card("Coverage", kv([["Tools tested", `${r.coverage.tools_tested} / ${r.coverage.tools_total}`], ["Memory retrieval", `${ev.measured.memory_retrieval_ms} ms`],
           ["Memories", String(ev.measured.memory_count)], ["Database", `${ev.measured.db_size_mb} MB`], ["Voice latency", ev.measured.voice_latency],
           ["UI responsiveness", ev.measured.ui_responsiveness]])),
@@ -158,7 +161,7 @@ export async function evolution(root) {
         if (choice === "deploy") await call(() => post(`/api/evolution/tasks/${d.id}/deploy`), "Deployment started");
         render();
       };
-      el.replaceChildren(h("div", { class: "row wrap", style: { marginBottom: "12px" } }, btn("Prepare upgrade", upgrade, "primary"),
+      set(el, h("div", { class: "row wrap", style: { marginBottom: "12px" } }, btn("Prepare upgrade", upgrade, "primary"),
         btn("Repair an error", async () => {
           const f = await form("Self-repair", [{ name: "error", label: "Error / traceback", type: "textarea" }], "Investigate & repair");
           if (f && f.error) await call(() => post("/api/evolution/errors/repair", { error: f.error }));
@@ -184,7 +187,7 @@ export async function evolution(root) {
         const f = await form("Extension repositories", [{ name: "r", label: "Index URLs (https, one per line). Downloads are hash-verified, quarantined and validated – never trusted automatically.", type: "textarea", value: repos.repositories.join("\n") }]);
         if (f && await call(() => put("/api/evolution/repositories", { repositories: f.r.split("\n").map((s) => s.trim()).filter(Boolean) }), "Saved")) render();
       };
-      el.replaceChildren(h("div", { class: "row wrap", style: { marginBottom: "12px" } }, btn("Create extension", create, "primary"),
+      set(el, h("div", { class: "row wrap", style: { marginBottom: "12px" } }, btn("Create extension", create, "primary"),
         isDesktop ? btn("Repositories…", editRepos) : null),
         card("Installed", inst.length ? table([{ label: "Extension", render: (e) => h("div", {}, h("b", {}, e.name), h("div", { class: "muted mono" }, `${e.id} ${e.version}`)) },
           { label: "Status", render: (e) => h("div", { class: "row wrap" }, st(e.status), e.integrity_ok ? pill("integrity ok", "ok") : pill("integrity FAILED", "error")) },
@@ -219,7 +222,7 @@ export async function evolution(root) {
         const f = await form("Delegate a task", [{ name: "task", label: "Task", type: "textarea" }, { name: "agents", label: "Agents (comma separated, in order)", placeholder: agents.map((a) => a.key).slice(0, 3).join(", ") }], "Run");
         if (f && f.task) await call(() => post("/api/evolution/agents/coordinate", { task: f.task, agents: f.agents.split(",").map((s) => s.trim()).filter(Boolean) }));
       };
-      el.replaceChildren(h("div", { class: "row wrap", style: { marginBottom: "12px" } }, btn("Design agent", design), btn("Build agent", build, "primary"), btn("Delegate / coordinate", coordinate)),
+      set(el, h("div", { class: "row wrap", style: { marginBottom: "12px" } }, btn("Design agent", design), btn("Build agent", build, "primary"), btn("Delegate / coordinate", coordinate)),
         h("div", { class: "grid g2" }, agents.map((a) => card(null, h("div", { class: "col" },
           h("div", { class: "row wrap" }, h("b", {}, a.name), pill(a.origin, a.origin === "core" ? "info" : "ok"), a.version ? pill(a.version) : null, h("span", { class: "muted mono" }, a.key)),
           h("div", { class: "muted" }, a.description),
@@ -229,7 +232,7 @@ export async function evolution(root) {
     async updates(el) {
       const u = await get("/api/evolution/updates");
       const save = async (body) => { if (await call(() => put("/api/evolution/updates/settings", body), "Saved")) render(); };
-      el.replaceChildren(h("div", { class: "grid g2" },
+      set(el, h("div", { class: "grid g2" },
         card("Channel & policy", h("div", { class: "col" },
           h("label", { class: "field" }, "Update channel", h("select", { class: "input", onchange: (e) => save({ channel: e.target.value }) },
             Object.entries(u.channels).map(([k, d]) => h("option", { value: k, selected: k === u.channel }, `${k} – ${d}`)))),
@@ -251,7 +254,7 @@ export async function evolution(root) {
       const show = (r) => modal(`Test run #${r.id} – ${r.target}`, h("div", { class: "col" }, r.results.map((s) => h("div", { class: "col" },
         h("div", { class: "row" }, st(s.passed ? "passed" : "failed"), h("b", {}, s.stage), h("span", { class: "muted" }, s.detail)),
         s.data && s.data.output ? pre(s.data.output.slice(-3000)) : null))));
-      el.replaceChildren(h("div", { class: "row", style: { marginBottom: "12px" } }, btn("Run core regression suite", () => call(() => post("/api/evolution/tests/core")), "primary")),
+      set(el, h("div", { class: "row", style: { marginBottom: "12px" } }, btn("Run core regression suite", () => call(() => post("/api/evolution/tests/core")), "primary")),
         card("Test runs", runs.length ? table([{ label: "#", key: "id" }, { label: "Target", render: (r) => h("a", { href: "#", onclick: (e) => { e.preventDefault(); show(r); } }, r.target) },
           { label: "Kind", key: "target_kind", hideSm: true }, { label: "Result", render: (r) => st(r.passed ? "passed" : "failed") },
           { label: "Stages", render: (r) => h("div", { class: "row wrap" }, r.results.map((s) => pill(s.stage, s.passed ? "ok" : "error"))), hideSm: true },
@@ -261,7 +264,7 @@ export async function evolution(root) {
     async security(el) {
       const [s, a] = await Promise.all([get("/api/evolution/security"), get("/api/evolution/autonomy")]);
       const setMode = async (m) => { if (await call(() => put("/api/evolution/autonomy", { mode: m }), `Autonomy mode ${m}`)) render(); };
-      el.replaceChildren(card("Autonomy mode", h("div", { class: "col" },
+      set(el, card("Autonomy mode", h("div", { class: "col" },
         Object.entries(a.modes).map(([k, m]) => h("div", { class: "row wrap" }, Number(k) === a.mode ? pill("current", "ok") : btn(`Use mode ${k}`, () => setMode(Number(k)), "sm"),
           h("b", {}, `${k}. ${m.name}`), h("span", { class: "muted" }, m.description))),
         !isDesktop ? h("div", { class: "muted" }, "Increasing autonomy is only possible from the desktop app.") : null,
@@ -278,7 +281,7 @@ export async function evolution(root) {
     },
 
     async history(el) {
-      el.replaceChildren(card("Development history", historyTable(await get("/api/evolution/history?limit=200"))));
+      set(el, card("Development history", historyTable(await get("/api/evolution/history?limit=200"))));
     },
   };
 

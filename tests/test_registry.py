@@ -89,3 +89,25 @@ def test_core_catalogue():
         assert name in registry.tools
     # no AI tool may change autonomy or approve proposals
     assert not any(n in registry.tools for n in ("set_autonomy_mode", "approve_proposal", "decide_proposal"))
+
+
+def test_root_and_sensitive_installs_are_desktop_approval_only():
+    rc = registry.tools["run_command"]
+    for cmd in ("sudo apt update", "ls && sudo rm x", "echo hi | su -c id", "pkexec id", "doas id"):
+        assert rc.requires_local({"command": cmd}), cmd
+    for cmd in ("ls -la", "pseudo-tool", "echo sudoku"):
+        assert not rc.requires_local({"command": cmd}), cmd
+    inst = registry.tools["install_extension"]
+    assert inst.requires_local({"extension_id": "website-monitor", "source": "library"})   # network permission
+    assert not inst.requires_local({"extension_id": "system-uptime", "source": "library"})  # read-only
+    assert inst.requires_local({"extension_id": "x", "source": "https://example.com/index.json"})  # external
+    assert inst.requires_local({"extension_id": "does-not-exist", "source": "library"})     # fails closed
+
+
+def test_remote_cannot_approve_sudo(remote, desktop):
+    import pytest
+    res = registry.execute("run_command", {"command": "sudo -n true"}, remote)
+    assert res["pending_approval"]
+    with pytest.raises(PermissionError):
+        registry.decide(res["approval_id"], True, remote)
+    registry.decide(res["approval_id"], False, desktop)   # reject; never actually run sudo in tests

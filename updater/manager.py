@@ -211,7 +211,7 @@ class Updater:
 
     def _schedule_restart(self) -> None:
         import os
-        cmd = os.environ.get("JARVIS_RESTART_CMD", "systemctl --user restart jarvis.service")
+        cmd = os.environ.get("JARVIS_RESTART_CMD", "systemctl --user restart jarvis-core.service")
         subprocess.Popen(["bash", "-c", f"sleep 2; {cmd}"],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 

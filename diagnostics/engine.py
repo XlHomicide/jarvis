@@ -132,7 +132,7 @@ def _services():
 
 @check("jarvis_service", "JARVIS background service")
 def _jarvis():
-    st = system.service_status("jarvis.service", user=True)
+    st = system.service_status("jarvis-core.service", user=True)
     state = st.get("ActiveState", "unknown")
     if state == "active":
         return _r("ok", "Running under systemd (user service)", st)
@@ -184,7 +184,7 @@ def _deps():
 
 @check("logs", "Application logs & crashes")
 def _logs():
-    rc, out, _ = system.run_argv(["journalctl", "--user", "-u", "jarvis.service", "-p", "err", "--since", "-24h",
+    rc, out, _ = system.run_argv(["journalctl", "--user", "-u", "jarvis-core.service", "-p", "err", "--since", "-24h",
                                   "--no-pager", "-o", "cat"], timeout=30)
     errs = [l for l in out.splitlines() if l.strip()][-20:]
     rc2, out2, _ = system.run_argv(["journalctl", "-p", "crit", "--since", "-24h", "--no-pager", "-o", "short", "-q"],

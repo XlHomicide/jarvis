@@ -58,12 +58,18 @@ def _cmd_risk(a):
     return classify_command(a.get("command", ""))
 
 
+def _escalates(command: str) -> bool:
+    """Root access may only ever be approved at the computer itself, never from a remote client."""
+    import re
+    return bool(re.search(r"(^|[\s;&|(`])(sudo|su|pkexec|doas|run0)(\s|$)", command))
+
+
 @registry.tool(S, "run_command",
                "Run a shell command on the Kali machine. Read-only commands run immediately; anything that modifies the "
                "system, uses sudo, pipes or redirects requires owner approval. Destructive disk commands are refused.",
                _p(command={"type": "string", "required": True}, cwd={"type": "string"},
                   timeout={"type": "integer", "description": "Seconds (max 900)"}),
-               risk=_cmd_risk)
+               risk=_cmd_risk, local_approval_only=lambda a: _escalates(a.get("command", "")))
 def run_command(a):
     return system.run_command(a["command"], a.get("cwd"), int(a.get("timeout") or 60))
 

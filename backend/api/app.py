@@ -76,6 +76,11 @@ async def security_headers(request: Request, call_next):
     resp.headers.setdefault("Content-Security-Policy",
                             "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
                             "connect-src 'self' ws: wss:; style-src 'self' 'unsafe-inline'; script-src 'self'")
+    if not request.url.path.startswith("/api/"):
+        # always revalidate the app shell (ETag) so clients pick up updates immediately
+        resp.headers.setdefault("Cache-Control", "no-cache")
+    else:
+        resp.headers.setdefault("Cache-Control", "no-store")
     return resp
 
 
