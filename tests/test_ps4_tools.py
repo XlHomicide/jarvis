@@ -1,4 +1,6 @@
 """PS4 tool modules: optional, honest status, no sudo, no pulling over the owner's work, verified launch."""
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -116,7 +118,8 @@ def test_launch_reports_a_crash_instead_of_success(tmp_path, monkeypatch):
 def test_launch_does_not_open_twice(tmp_path, monkeypatch):
     m = _fake_app(tmp_path, monkeypatch, "exec sleep 30")
     monkeypatch.setattr(type(m), "running_pids", lambda self: [4242])
-    assert m.launch() == {"opened": False, "already_open": True, "pids": [4242]}
+    res = m.launch()
+    assert res["already_open"] is True and res["opened"] is False and res["pids"] == [4242]
 
 
 # ---- Side Applications workspace
@@ -197,3 +200,36 @@ def test_window_found_by_title_when_toolkit_sets_no_pid(monkeypatch):
     monkeypatch.setattr(type(m), "running_pids", lambda self: [])
     calls.clear()
     assert m.window_title() is None and calls == []          # no title match unless the app's own process runs
+
+
+def test_screen_pid_is_verified_not_trusted(tmp_path, monkeypatch):
+    m = ps4_tools.bo2
+    monkeypatch.setattr(type(m), "_screen_file", lambda self: tmp_path / "screen.json")
+    (tmp_path / "screen.json").write_text(json.dumps({"pid": os.getpid(), "password": "x"}))
+    assert m.screen_pid() is None and m.screen_info() is None    # a pid that is not this app's Xvnc is ignored
+    assert m.stop_screen() is False                               # …and never signalled
+
+
+def test_open_inside_jarvis_passes_where(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(ps4_tools.arise, "launch", lambda where="desktop": seen.setdefault("where", where) and {"started": True})
+    ps4_tools.open_arise_rtm({"where": "jarvis"})
+    assert seen["where"] == "jarvis"
+
+
+def test_screen_relay_and_password_desktop_only():
+    from fastapi.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+    from backend.api.app import app
+    from security import auth
+    if not auth.db.one("SELECT 1 FROM users WHERE username='remoteowner'"):
+        auth.create_user("remoteowner", "remote-password-123")
+    tok = auth.issue_token("remoteowner", "owner", "remote")
+    with TestClient(app, client=("100.64.0.9", 5000)) as remote:
+        h = {"Authorization": f"Bearer {tok}"}
+        assert remote.get("/api/sideapps/arise-rtm/screen", headers=h).status_code == 403
+        assert remote.post("/api/sideapps/arise-rtm/open?where=jarvis", headers=h).status_code == 403
+        with pytest.raises(WebSocketDisconnect) as e:
+            with remote.websocket_connect(f"/api/sideapps/arise-rtm/screen/ws?token={tok}") as w:
+                w.receive_bytes()
+        assert e.value.code == 4403

@@ -1,8 +1,8 @@
 // Side Applications: the owner's own desktop programs (BO2 PS4 Injector, Arise Outfit RTM), each with its own
-// workspace in JARVIS – real state, open / bring to front / close, live logs, the app's own settings and
-// diagnostics. The apps run unchanged as their own processes with their own windows (native Qt / .NET windows
-// cannot be drawn inside this page); everything shown here is read from the apps themselves.
-import { get, isDesktop, post } from "./api.js";
+// workspace in JARVIS – real state, open / close, live logs, the app's own settings and diagnostics.
+// "Open in JARVIS" runs the unchanged app on its own private X screen (Xvnc) and shows it live in this page through
+// noVNC (web/frontend/vendor/novnc, MPL-2.0) relayed by the JARVIS backend; mouse and keyboard go to the app.
+import { authToken, get, isDesktop, post } from "./api.js";
 import { ago, card, h, pill, toast } from "./ui.js";
 
 const STATE = { running: ["running", "ok"], starting: ["starting…", "warn"], stopped: ["stopped", ""],
@@ -14,13 +14,38 @@ export async function sideapps(root) {
   const tabs = h("div", { class: "tabs" });
   const body = h("div", {});
   const head = h("div", { class: "view-head" }, h("div", {}, h("h1", {}, "Side Applications"),
-    h("div", { class: "muted" }, "Your own tools, run unchanged with their own windows, settings and logs. JARVIS opens, watches and closes them – it never acts on the console itself.")));
+    h("div", { class: "muted" }, "Your own tools, run unchanged and used right here inside JARVIS – each on its own screen, with its own settings, logs and diagnostics. Everything on the console is done by you, in the tool.")));
   root.append(head, tabs, body);
 
   const kvTable = (obj) => h("table", { class: "table" }, Object.entries(obj).map(([k, v]) =>
     h("tr", {}, h("td", { class: "muted" }, k), h("td", { class: "mono" }, Array.isArray(v) ? v.join(", ") || "–" : typeof v === "object" && v ? JSON.stringify(v) : String(v ?? "–")))));
 
   let shown = null;                                  // state shown in the open workspace
+  // the app's own screen, live inside this page (noVNC → JARVIS relay → the app's private Xvnc screen)
+  let rfb = null, rfbFor = null, fitTimer = null, resizeObs = null;
+  const dropScreen = () => {
+    if (resizeObs) { resizeObs.disconnect(); resizeObs = null; }
+    if (rfb) { try { rfb.disconnect(); } catch { /* already closed */ } }
+    rfb = null; rfbFor = null;
+  };
+  async function mountScreen(box, status, aid) {
+    dropScreen();
+    rfbFor = aid;
+    try {
+      const [{ default: RFB }, info] = await Promise.all([import("../vendor/novnc/core/rfb.js"), get(`/api/sideapps/${aid}/screen`)]);
+      if (rfbFor !== aid) return;
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      rfb = new RFB(box, `${proto}://${location.host}/api/sideapps/${aid}/screen/ws?token=${encodeURIComponent(authToken())}`,
+        { credentials: { password: info.password }, wsProtocols: ["binary"] });
+      rfb.scaleViewport = true; rfb.focusOnClick = true;     // fixed-size screen, scaled to the panel
+      rfb.background = "transparent";
+      const fit = () => { clearTimeout(fitTimer); fitTimer = setTimeout(() => post(`/api/sideapps/${aid}/fit`).catch(() => {}), 700); };
+      rfb.addEventListener("connect", () => { status.textContent = "Connected – click inside to use the app. Keyboard goes to the app while it has focus."; fit(); });
+      rfb.addEventListener("disconnect", (e) => { status.textContent = e.detail.clean ? "Screen closed." : "Lost the connection to the app's screen."; });
+      rfb.addEventListener("securityfailure", (e) => { status.textContent = `Screen refused: ${e.detail.reason || e.detail.status}`; });
+      resizeObs = new ResizeObserver(fit); resizeObs.observe(box);
+    } catch (e) { status.textContent = `Cannot show the app here: ${e.message}`; }
+  }
   async function renderTabs() {
     const apps = await get("/api/sideapps");
     const mine = apps.find((a) => a.id === current);
@@ -65,11 +90,13 @@ export async function sideapps(root) {
       } catch (ex) { toast({ title: a.name, body: ex.message, level: "error" }); }
       finally { e.target.disabled = false; renderTabs(); renderApp(); }
     };
-    const desk = !isDesktop ? h("div", { class: "muted" }, "Opening, closing and probing the console work from the desktop app on the JARVIS computer.") : null;
+    const desk = !isDesktop ? h("div", { class: "muted" }, "Using the app, opening, closing and probing the console work from the desktop app on the JARVIS computer.") : null;
+    const canOpen = isDesktop && a.enabled && !["running", "starting", "not_installed"].includes(a.state);
+    const opened = (r) => r.already_open ? "Already open." : r.window_shown ? `Opened: “${r.window}”` : (r.note || "Started.");
     const controls = h("div", { class: "row wrap" },
-      h("button", { class: "btn primary", disabled: !isDesktop || !a.enabled || a.state === "running" || a.state === "starting" || a.state === "not_installed",
-        onclick: act("open", (r) => r.already_open ? "Already open." : r.window_shown ? `Opened: “${r.window}”` : (r.note || "Started.")) }, "▶ Open"),
-      h("button", { class: "btn", disabled: !isDesktop || a.state !== "running", onclick: act("focus", (r) => r.focused ? "Brought to front." : r.detail) }, "Bring to front"),
+      h("button", { class: "btn primary", disabled: !canOpen, onclick: act("open?where=jarvis", opened) }, "▶ Open in JARVIS"),
+      h("button", { class: "btn", disabled: !canOpen, onclick: act("open?where=desktop", opened) }, "Open in own window"),
+      a.where === "desktop" ? h("button", { class: "btn", disabled: !isDesktop || a.state !== "running", onclick: act("focus", (r) => r.focused ? "Brought to front." : r.detail) }, "Bring to front") : null,
       h("button", { class: "btn danger", disabled: !isDesktop || !(a.state === "running" || a.state === "starting"), onclick: act("stop", (r) => r.stopped ? "Closed." : r.detail) }, "■ Close"),
       a.enabled ? null : h("a", { class: "btn", href: "#/modules" }, "Enable in Modules"));
     const stateCard = card("Status", h("div", { class: "col" },
@@ -79,7 +106,15 @@ export async function sideapps(root) {
         a.state === "not_installed" ? h("span", { class: "muted" }, a.detail) : null),
       controls, desk,
       h("div", { class: "muted", style: { fontSize: "12px" } }, `Version ${a.version || "?"} · ${a.path}`),
-      h("div", { class: "muted", style: { fontSize: "12px" } }, "The app's own window opens on this desktop beside JARVIS: native Qt/.NET windows cannot be drawn inside the JARVIS window, so it is run exactly as built.")));
+      h("div", { class: "muted", style: { fontSize: "12px" } }, "The app runs exactly as built. “Open in JARVIS” gives it its own private screen, shown live below; “Open in own window” puts it on the desktop.")));
+    const live = isDesktop && a.where === "jarvis" && (a.state === "running" || a.state === "starting");
+    let screenCard = null;
+    if (live) {
+      const box = h("div", { class: "sa-screen" });
+      const status = h("div", { class: "muted", style: { fontSize: "12px" } }, "Connecting to the app's screen…");
+      screenCard = card(`${a.name} – inside JARVIS`, h("div", { class: "col" }, box, status));
+      if (rfbFor !== current || !rfb) setTimeout(() => mountScreen(box, status, current), 0);
+    } else dropScreen();
 
     const st = a.settings || {};
     const settingsCard = card("Settings (read from the app)", current === "bo2-injector" ? h("div", { class: "col" },
@@ -112,7 +147,11 @@ export async function sideapps(root) {
     const diagCard = card("Diagnostics", h("div", { class: "col" }, diagBtn, diagOut));
     const logCard = card("Logs", h("div", { class: "col" }, h("div", { class: "row" }, logSel, h("button", { class: "btn sm", onclick: loadLogs }, "Refresh"),
       h("span", { class: "muted", style: { fontSize: "12px" } }, "updates every 3 s")), logBox));
-    body.replaceChildren(h("div", { class: "grid g2" }, stateCard, settingsCard), h("div", { style: { height: "16px" } }), logCard,
+    if (live && rfb && rfbFor === current) {            // state refresh: keep the live screen, only redraw the cards
+      const keep = body.querySelector(".sa-screen")?.closest(".card");
+      if (keep) screenCard = keep;
+    }
+    body.replaceChildren(...(screenCard ? [screenCard, h("div", { style: { height: "16px" } })] : []), h("div", { class: "grid g2" }, stateCard, settingsCard), h("div", { style: { height: "16px" } }), logCard,
       h("div", { style: { height: "16px" } }), diagCard);
     loadLogs();
   }
@@ -121,5 +160,5 @@ export async function sideapps(root) {
   await renderApp();
   timers.push(setInterval(loadLogs, 3000));
   timers.push(setInterval(renderTabs, 5000));
-  return () => timers.forEach(clearInterval);
+  return () => { timers.forEach(clearInterval); dropScreen(); };
 }

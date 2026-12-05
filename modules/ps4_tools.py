@@ -28,6 +28,7 @@ from modules.manager import manager
 LAUNCH_WAIT_S = 20   # how long launch() waits for the app's window before reporting "started, no window yet"
 STOP_WAIT_S = 8      # how long stop() waits for the app to close after asking it to
 LOG_TAIL = 400       # lines of log returned to the Side Applications workspace
+SCREEN_SIZE = (1280, 800)   # size of an app's in-JARVIS screen (the viewer scales it to the panel)
 
 
 def _tail(path: Path, lines: int = LOG_TAIL) -> list[str]:
@@ -126,16 +127,22 @@ class DesktopApp(Module):
         res["updated"] = f"{before} → {self.version()}"
         return res
 
-    def launch(self) -> dict:
-        """Open the tool's window on this computer's desktop, and verify it is still running after a moment."""
+    def launch(self, where: str = "desktop") -> dict:
+        """Open the tool, unchanged, and verify it is still running after a moment.
+        where="desktop": its own window on this computer's desktop. where="jarvis": on the app's private screen,
+        which the Side Applications page shows live inside the JARVIS window (mouse and keyboard go to the app)."""
         ok, why = self.check_installed()
         if not ok:
             raise ModuleError(f"{self.name} is not installed: {why}")
         already = self.running_pids()
         if already:
-            return {"opened": False, "already_open": True, "pids": already}
+            run = self.last_run() or {}
+            return {"opened": False, "already_open": True, "pids": already,
+                    "where": "jarvis" if run.get("display") == self.screen_display() else "desktop"}
         env = dict(os.environ)
         env.setdefault("DISPLAY", ":0")
+        if where == "jarvis":
+            env["DISPLAY"] = self.start_screen()["display"]
         log = self.log_path()
         log.parent.mkdir(parents=True, exist_ok=True)
         if log.exists() and log.stat().st_size > 2_000_000:      # keep one previous run's log
@@ -146,7 +153,8 @@ class DesktopApp(Module):
             proc = subprocess.Popen([str(self.path() / self.launcher)], cwd=self.path(), env=env, stdout=fh, stderr=fh,
                                     stdin=subprocess.DEVNULL, start_new_session=True)
         self._proc = proc
-        self._record({"pid": proc.pid, "started": time.time(), "ended": None, "exit_code": None})
+        self._record({"pid": proc.pid, "started": time.time(), "ended": None, "exit_code": None,
+                      "stopped_by_jarvis": False, "display": env["DISPLAY"]})
         # report only what is verified: a live process is "started"; "window_shown" needs an actual window
         deadline = time.time() + LAUNCH_WAIT_S
         window = None
@@ -160,7 +168,9 @@ class DesktopApp(Module):
             window = self.window_title()
             if window:
                 break
-        return {"started": True, "window_shown": bool(window), "window": window, "pid": proc.pid,
+        if window and where == "jarvis":
+            self.fit_window()
+        return {"started": True, "window_shown": bool(window), "window": window, "pid": proc.pid, "where": where,
                 "note": None if window else "Process is running but its window has not appeared yet (still loading – "
                                             "slow when the disk is busy). Check again in a moment.",
                 "log": str(log)}
@@ -173,7 +183,9 @@ class DesktopApp(Module):
         pids = self.running_pids()
         if not pids:
             return []
-        env = {**os.environ, "DISPLAY": os.environ.get("DISPLAY", ":0")}
+        if self.app_display() == self.screen_display():          # its private screen: only this app draws there
+            return [(w, t) for w, t, mapped in _x11("list", self.screen_display()) or [] if mapped]
+        env = {**os.environ, "DISPLAY": self.app_display()}
 
         def name(w):
             return subprocess.run(["xdotool", "getwindowname", w], capture_output=True, text=True, timeout=10, env=env).stdout.strip()
@@ -199,6 +211,101 @@ class DesktopApp(Module):
 
     # -- Side Applications workspace: state, stop, focus, logs, settings, diagnostics
     _proc: subprocess.Popen | None = None
+
+    # ---- the app's private screen, shown inside the JARVIS window -------------------------------------------------
+    display_no = 0          # X display number of the app's own screen (Xvnc, local connections only)
+
+    def screen_display(self) -> str:
+        return f":{self.display_no}"
+
+    def screen_port(self) -> int:
+        return 5900 + self.display_no
+
+    def app_display(self) -> str:
+        """The X display the running app is on (its private screen, or the desktop)."""
+        run = self.last_run() or {}
+        return run.get("display") or os.environ.get("DISPLAY", ":0")
+
+    def _screen_file(self) -> Path:
+        return (MODULES_DIR / self.id) / "screen.json"
+
+    def screen_pid(self) -> int | None:
+        """PID of this app's own Xvnc – verified by executable and display number, never assumed from the file."""
+        try:
+            pid = json.loads(self._screen_file().read_text())["pid"]
+            exe = os.path.basename(os.readlink(f"/proc/{pid}/exe"))
+            argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        except (OSError, ValueError, KeyError):
+            return None
+        xvnc = os.path.basename(os.path.realpath(shutil.which("Xvnc") or "Xvnc"))   # Xtightvnc / Xtigervnc
+        return pid if exe in ("Xvnc", xvnc) and self.screen_display().encode() in argv else None
+
+    def start_screen(self) -> dict:
+        """Start the app's private screen (Xvnc) if it is not running. Password-protected, reachable only from this
+        computer (JARVIS relays it to the page through its own signed-in connection)."""
+        pid = self.screen_pid()
+        if pid:
+            return {"display": self.screen_display(), "pid": pid, "started": False}
+        if not shutil.which("Xvnc") or not shutil.which("vncpasswd"):
+            raise ModuleError("Showing the app inside JARVIS needs a VNC X server (Xvnc). Install with: sudo apt install tightvncserver")
+        lock = Path(f"/tmp/.X{self.display_no}-lock")
+        if lock.exists():
+            raise ModuleError(f"X display {self.screen_display()} is already used by another program, so {self.name} cannot get its own screen.")
+        d = MODULES_DIR / self.id
+        d.mkdir(parents=True, exist_ok=True)
+        password = os.urandom(6).hex()[:8]                        # VNC passwords are at most 8 characters
+        pw = d / "screen.passwd"
+        enc = subprocess.run(["vncpasswd", "-f"], input=password.encode(), capture_output=True, timeout=10).stdout
+        pw.write_bytes(enc)
+        pw.chmod(0o600)
+        w, h = SCREEN_SIZE
+        log = open(d / "screen.log", "ab")
+        proc = subprocess.Popen(["Xvnc", self.screen_display(), "-geometry", f"{w}x{h}", "-depth", "24",
+                                 "-localhost", "-rfbport", str(self.screen_port()), "-nolisten", "tcp",
+                                 "-rfbauth", str(pw), "-alwaysshared", "-desktop", self.name],   # TightVNC + TigerVNC
+                                stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+        self._screen_file().write_text(json.dumps({"pid": proc.pid, "password": password}))
+        self._screen_file().chmod(0o600)
+        sock = Path(f"/tmp/.X11-unix/X{self.display_no}")
+        end = time.time() + 15
+        while time.time() < end:
+            if proc.poll() is not None:
+                raise ModuleError(f"The private screen for {self.name} failed to start (code {proc.returncode}): "
+                                  + (d / "screen.log").read_text(errors="replace")[-400:])
+            if sock.exists():
+                try:
+                    socket.create_connection(("127.0.0.1", self.screen_port()), timeout=1).close()
+                    return {"display": self.screen_display(), "pid": proc.pid, "started": True}
+                except OSError:
+                    pass
+            time.sleep(0.3)
+        raise ModuleError(f"The private screen for {self.name} did not come up within 15 s.")
+
+    def screen_info(self) -> dict | None:
+        pid = self.screen_pid()
+        if not pid:
+            return None
+        data = json.loads(self._screen_file().read_text())
+        return {"display": self.screen_display(), "port": self.screen_port(), "password": data["password"]}
+
+    def stop_screen(self) -> bool:
+        pid = self.screen_pid()
+        if not pid:
+            return False
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        return True
+
+    def fit_window(self) -> bool:
+        """Make the app's window fill its private screen (there is no window manager there to maximise it)."""
+        if self.app_display() != self.screen_display():
+            return False
+        wins = self._windows()
+        for w, _t in wins:
+            _x11("fit", self.screen_display(), w)
+        return bool(wins)
 
     def log_path(self) -> Path:
         return (MODULES_DIR / self.id) / "app.log"
@@ -227,10 +334,12 @@ class DesktopApp(Module):
                 and run.get("exit_code") is None:
             self._record({"ended": time.time(), "exit_code": self._proc.returncode})
             run = self.last_run() or {}
+        where = "jarvis" if run.get("display") == self.screen_display() else "desktop"
         if pids:
             win = self.window_title()
-            return {"state": "running" if win else "starting", "pids": pids, "window": win,
+            return {"state": "running" if win else "starting", "pids": pids, "window": win, "where": where,
                     "since": run.get("started") if run.get("pid") in pids else None}
+        self.stop_screen()          # the app closed (from its own window or by JARVIS): free its private screen
         ok, why = self.check_installed()
         if not ok:
             return {"state": "not_installed", "detail": why}
@@ -256,6 +365,8 @@ class DesktopApp(Module):
         while time.time() < end and self.running_pids():
             time.sleep(0.3)
         left = self.running_pids()
+        if not left:
+            self.stop_screen()
         self._record({"ended": time.time(), "stopped_by_jarvis": True,
                       "exit_code": self._proc.poll() if self._proc is not None else None})
         if left:
@@ -267,7 +378,7 @@ class DesktopApp(Module):
         wins = self._windows()
         if not wins:
             return {"focused": False, "detail": "no open window"}
-        env = {**os.environ, "DISPLAY": os.environ.get("DISPLAY", ":0")}
+        env = {**os.environ, "DISPLAY": self.app_display()}
         r = subprocess.run(["xdotool", "windowactivate", wins[-1][0]], capture_output=True, text=True, timeout=10, env=env)
         return {"focused": r.returncode == 0, "window": wins[-1][1], **({"detail": r.stderr.strip()} if r.returncode else {})}
 
@@ -293,6 +404,17 @@ BO2_SYSTEM_PKGS = ["python3-venv", "libegl1", "libgl1", "libxkbcommon-x11-0", "l
                    "libxcb-keysyms1", "libxcb-shape0", "libfontconfig1", "libdbus-1-3"]
 
 
+def _x11(cmd: str, display: str, *args: str):
+    """Run the libX11 helper (modules/x11win.py) in its own process; None if it fails."""
+    import sys
+    try:
+        r = subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("x11win.py")), cmd, display, *args],
+                           capture_output=True, text=True, timeout=15)
+        return json.loads(r.stdout) if r.returncode == 0 else None
+    except (subprocess.TimeoutExpired, ValueError, OSError):
+        return None
+
+
 def _missing_debs(pkgs: list[str]) -> list[str]:
     p = subprocess.run(["dpkg-query", "-W", "-f=${Package} ${db:Status-Status}\n", *pkgs], capture_output=True, text=True)
     ok = {l.split()[0] for l in p.stdout.splitlines() if l.endswith(" installed")}
@@ -308,6 +430,7 @@ class Bo2Injector(DesktopApp):
     requirements = "PS4 with GoldHEN; Python 3.11+, PySide6 (in the tool's own .venv); Qt system libraries"
     agent = "ps4_tools"
     launch_tool = "open_bo2_injector"
+    display_no = 51
     window_hint = "BO2 PS4 Injector"
     repo_url = "https://github.com/XlHomicide/Black-ops2-injector-for-kali-linux-.git"
     default_dir = "~/Black-ops2-injector-for-kali-linux-"
@@ -437,6 +560,7 @@ class AriseRtm(DesktopApp):
     requirements = "PS4 with GoldHEN, FW 14.00/14.02, GTA V 1.57; .NET 8 SDK only to (re)build"
     agent = "ps4_tools"
     launch_tool = "open_arise_rtm"
+    display_no = 52
     window_hint = "Arise Outfit RTM"
     repo_url = "https://github.com/XlHomicide/RTM-tool-for-kali-.git"
     default_dir = "~/RTM-tool-for-kali-"
@@ -545,14 +669,16 @@ arise = manager.register(AriseRtm())
 
 
 @manager.tool("bo2-injector", "open_bo2_injector",
-              "Open the owner's BO2 PS4 Injector window on this computer's desktop (it does nothing to the console by itself).",
-              {"properties": {}})
+              "Open the owner's BO2 PS4 Injector (it does nothing to the console by itself). where='desktop' (default): "
+              "its own window on the desktop; where='jarvis': inside JARVIS (Side Applications page).",
+              {"properties": {"where": {"type": "string", "enum": ["desktop", "jarvis"]}}})
 def open_bo2_injector(a):
-    return bo2.launch()
+    return bo2.launch(a.get("where") or "desktop")
 
 
 @manager.tool("arise-rtm", "open_arise_rtm",
-              "Open the owner's Arise Outfit RTM (GTA V outfit editor) window on this computer's desktop.",
-              {"properties": {}})
+              "Open the owner's Arise Outfit RTM (GTA V outfit editor). where='desktop' (default): its own window on the "
+              "desktop; where='jarvis': inside JARVIS (Side Applications page).",
+              {"properties": {"where": {"type": "string", "enum": ["desktop", "jarvis"]}}})
 def open_arise_rtm(a):
-    return arise.launch()
+    return arise.launch(a.get("where") or "desktop")

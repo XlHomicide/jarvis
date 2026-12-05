@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 
-from backend.api.app import local_only, principal
+from backend.api.app import effective_ip, local_only, principal
+from security import auth
 from core.orchestration.registry import registry
 from modules import manager, ps4_tools
 from security.auth import Principal
@@ -51,11 +52,13 @@ async def app_logs(aid: str, lines: int = 300, p: Principal = Auth):
 
 
 @router.post("/{aid}/open")
-async def app_open(aid: str, p: Principal = Depends(local_only)):
+async def app_open(aid: str, where: str = "jarvis", p: Principal = Depends(local_only)):
     m = _app(aid)
     if not m.enabled:
         raise HTTPException(409, f"{m.name} is disabled – enable it in Modules first.")
-    res = await asyncio.to_thread(registry.execute, m.launch_tool, {}, p)
+    if where not in ("jarvis", "desktop"):
+        raise HTTPException(400, "where must be 'jarvis' or 'desktop'")
+    res = await asyncio.to_thread(registry.execute, m.launch_tool, {"where": where}, p)
     manager.invalidate(aid)
     return res
 
@@ -80,3 +83,70 @@ async def app_diagnose(aid: str, p: Principal = Depends(local_only)):
     res = await asyncio.to_thread(m.diagnose)
     audit(p, "sideapp.diagnose", {"app": aid}, "ok", None, "ps4_tools", "safe")
     return res
+
+
+@router.get("/{aid}/screen")
+async def screen_info(aid: str, p: Principal = Depends(local_only)):
+    """Connection details for the app's private screen (session password, local only)."""
+    info = await asyncio.to_thread(_app(aid).screen_info)
+    if not info:
+        raise HTTPException(404, "The app is not open inside JARVIS.")
+    return {"password": info["password"], "display": info["display"]}
+
+
+@router.post("/{aid}/fit")
+async def screen_fit(aid: str, p: Principal = Depends(local_only)):
+    return {"fitted": await asyncio.to_thread(_app(aid).fit_window)}
+
+
+@router.websocket("/{aid}/screen/ws")
+async def screen_ws(websocket: WebSocket, aid: str):
+    """Relays the noVNC viewer in the page to the app's private screen (127.0.0.1 only). Signed-in desktop only:
+    the iPhone can see the app's status and logs but cannot operate the tool."""
+    if aid not in APPS:
+        await websocket.close(code=4404)
+        return
+    token = websocket.query_params.get("token") or websocket.cookies.get("jarvis_token")
+    p = auth.authenticate(token, effective_ip(websocket.client.host if websocket.client else "", websocket.headers))
+    if not p or not p.is_local:
+        await websocket.close(code=4403)
+        return
+    m = APPS[aid]
+    if not m.screen_pid():
+        await websocket.close(code=4409)
+        return
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", m.screen_port())
+    except OSError:
+        await websocket.close(code=1011)
+        return
+    wants = websocket.headers.get("sec-websocket-protocol", "")
+    await websocket.accept(subprotocol="binary" if "binary" in wants else None)
+
+    async def up():
+        try:
+            while True:
+                msg = await websocket.receive()
+                if msg["type"] == "websocket.disconnect":
+                    break
+                data = msg.get("bytes") or (msg.get("text") or "").encode()
+                writer.write(data)
+                await writer.drain()
+        except (WebSocketDisconnect, ConnectionError):
+            pass
+
+    async def down():
+        try:
+            while data := await reader.read(65536):
+                await websocket.send_bytes(data)
+        except (ConnectionError, RuntimeError):
+            pass
+    tasks = [asyncio.create_task(up()), asyncio.create_task(down())]
+    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    for t in tasks:
+        t.cancel()
+    writer.close()
+    try:
+        await websocket.close()
+    except RuntimeError:
+        pass
