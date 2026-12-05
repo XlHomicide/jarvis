@@ -59,10 +59,13 @@ def provider(conversation_id: int | None = None) -> str:
 
 
 def active_model(conversation_id: int | None = None) -> str:
-    """'provider:model' answering this conversation (or new conversations)."""
+    """'provider:model' answering this conversation (or new conversations); 'auto' when Auto picks per request."""
     from core.intelligence import providers
-    pid, m = providers.selection(conversation_id)
-    return f"{pid}:{m}"
+    try:
+        pid, m = providers.selection(conversation_id)
+    except providers.ProviderError:
+        return "auto"
+    return "auto" if pid == "auto" else f"{pid}:{m}"
 
 
 def select_tools(tools: list[dict], text: str, budget: int = LOCAL_TOOL_BUDGET) -> list[dict]:
@@ -102,13 +105,13 @@ def latest_conversation(source: str | None = None) -> int:
 
 def store_message(cid: int, role: str, content: str | None, source: str, tool_calls: Any = None,
                   tool_call_id: str | None = None, name: str | None = None, broadcast: bool = True,
-                  model: str | None = None) -> dict:
+                  model: str | None = None, route: str | None = None) -> dict:
     mid = db.insert("messages", conversation_id=cid, role=role, content=content,
                     tool_calls=json.dumps(tool_calls) if tool_calls else None, tool_call_id=tool_call_id,
-                    name=name, source=source, created_at=now(), model=model)
+                    name=name, source=source, created_at=now(), model=model, route=route)
     db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now(), cid))
     msg = {"id": mid, "conversation_id": cid, "role": role, "content": content, "source": source,
-           "name": name, "created_at": now(), "model": model}
+           "name": name, "created_at": now(), "model": model, "route": route}
     if broadcast and role in ("user", "assistant") and content:
         bus.publish("chat.message", msg)
     return msg
@@ -247,13 +250,15 @@ def chat(text: str, principal: Principal, conversation_id: int | None = None, so
         speech.cid = cid
     from core.intelligence import providers
     used = active_model(cid)
+    info: dict = {}
+    nofallback = "" if used == "auto" else " I have not switched to another model."
     try:
-        reply = _run_loop(cid, text, principal, source, actions, voice, speech)
+        reply = _run_loop(cid, text, principal, source, actions, voice, speech, info)
     except (AINotConfigured, providers.ProviderError) as exc:
-        reply = f"I couldn't get an answer from {used}: {exc} I have not switched to another model."
+        reply = f"I couldn't get an answer from {info.get('used', used)}: {exc}{nofallback}"
     except Exception as exc:  # surface API errors to the user honestly
         logging.getLogger("jarvis.engine").error("chat failed (%s): %s", used, providers.redact(f"{type(exc).__name__}: {exc}"))
-        reply = f"I hit an error talking to {used}: {providers.redact(f'{type(exc).__name__}: {exc}')}. I have not switched to another model."
+        reply = f"I hit an error talking to {info.get('used', used)}: {providers.redact(f'{type(exc).__name__}: {exc}')}.{nofallback}"
     else:
         try:
             from modules import manager
@@ -266,9 +271,11 @@ def chat(text: str, principal: Principal, conversation_id: int | None = None, so
         if not speech.fed:                 # non-streamed reply (error text, tool limit, local model): speak it whole
             speech.feed(reply)
         speech.finish()
-    msg = store_message(cid, "assistant", reply, "jarvis", model=used)
+    used = info.get("used", used)
+    msg = store_message(cid, "assistant", reply, "jarvis", model=used, route=info.get("route"))
     _maybe_title(cid, text)
-    return {"conversation_id": cid, "reply": reply, "message": msg, "actions": actions, "model": used}
+    return {"conversation_id": cid, "reply": reply, "message": msg, "actions": actions, "model": used,
+            "route": info.get("route")}
 
 
 def _model_round(prov, m: str, messages: list, tools: list, cid: int, speech, native: dict, stream: bool):
@@ -299,26 +306,63 @@ def _model_round(prov, m: str, messages: list, tools: list, cid: int, speech, na
 
 
 def _run_loop(cid: int, text: str, principal: Principal, source: str, actions: list, voice: bool,
-              speech=None) -> str:
-    from core.intelligence import providers
+              speech=None, info: dict | None = None) -> str:
+    """The model/tool loop. ``info`` receives the model actually used ('used') and, on Auto, why it was chosen
+    ('route'). On Auto a failing model is replaced by the next candidate (and the reply says so); a hand-picked
+    model is never replaced."""
+    from core.intelligence import providers, router
+    info = info if info is not None else {}
     pid, m = providers.selection(cid)
-    prov = providers.get(pid)
-    prov.require()
-    if not m:
-        raise providers.ProviderError(f"No model chosen for {prov.name} (Settings → AI model).", "model")
-    sys = system_prompt(text)
-    sys += f"\nYou are currently running on {prov.name}, model {m}. If asked which model you are, say exactly that."
-    if voice:
-        sys += "\nThis reply will be spoken aloud: keep it short, natural, no markdown or lists."
-    tools = registry.schemas()
-    if pid == "ollama":
-        tools = select_tools(tools, text)
-        sys += "\nYou are running on a local model via Ollama. Only call a tool when it is clearly needed."
+    auto = pid == "auto"
+    if auto:
+        r = router.route(cid, text)
+        queue = list(r.candidates)
+        reason = r.reason + (" (switched model)" if r.switched else "")
+    else:
+        r, queue, reason = None, [(pid, m)], None
+    failures: list[str] = []
+
+    def setup(pid_, m_):
+        prov_ = providers.get(pid_)
+        prov_.require()
+        if not m_:
+            raise providers.ProviderError(f"No model chosen for {prov_.name} (Settings → AI model).", "model")
+        s = system_prompt(text)
+        s += f"\nYou are currently running on {prov_.name}, model {m_}"
+        s += f" (chosen automatically – {reason})." if auto else "."
+        s += " If asked which model you are, say exactly that."
+        if voice:
+            s += "\nThis reply will be spoken aloud: keep it short, natural, no markdown or lists."
+        t = registry.schemas()
+        if pid_ == "ollama":
+            t = select_tools(t, text)
+            s += "\nYou are running on a local model via Ollama. Only call a tool when it is clearly needed."
+        info["used"] = f"{pid_}:{m_}"
+        info["route"] = reason
+        return prov_, s, t
+
+    pid, m = queue.pop(0)
+    prov, sys, tools = setup(pid, m)
     native: dict = {}
     for _ in range(MAX_TOOL_ROUNDS):
         messages = [{"role": "system", "content": sys}, *history(cid)]
-        content, tcs = _model_round(prov, m, messages, tools, cid, speech, native, prov.streams_tools)
+        try:
+            content, tcs = _model_round(prov, m, messages, tools, cid, speech, native, prov.streams_tools)
+        except providers.ProviderError as exc:
+            if not auto or not queue or exc.kind == "refusal":
+                raise
+            failures.append(f"{prov.name} {m} failed ({exc.kind})")
+            bus.publish("chat.delta", {"conversation_id": cid, "reset": True})
+            if speech is not None:
+                speech.reset()
+            pid, m = queue.pop(0)
+            reason = f"{r.reason}; {', '.join(failures)} – moved to the next model"
+            prov, sys, tools = setup(pid, m)
+            native = {}
+            continue
         if not tcs:
+            if auto:
+                router.remember(cid, r, (pid, m))
             return content.strip() or "Done."
         calls = [{"id": tc["id"], "type": "function", "function": {"name": tc["name"], "arguments": tc["arguments"]}}
                  for tc in tcs]

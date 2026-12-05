@@ -134,7 +134,7 @@ def classify(exc: Exception, provider_name: str, model: str | None) -> ProviderE
         return ProviderError(f"Could not reach {provider_name} ({cls}). Check the network or the server address.",
                              "connection")
     if status == 400 or "BadRequest" in cls:
-        return ProviderError(f"{what} refused the request: {detail}", "model")
+        return ProviderError(f"{what} rejected the request as invalid (400): {detail}", "model")
     return ProviderError(f"{what} failed: {cls}: {detail}")
 
 
@@ -173,6 +173,11 @@ class OpenAICompatible(Provider):
             kw.update(tools=tools, tool_choice="auto")
         if max_tokens:
             kw["max_completion_tokens" if self.id == "openai" else "max_tokens"] = max_tokens
+        if self.id == "openai" and not tools and re.match(r"(gpt-5|o\d)", model) and "-chat" not in model:
+            # reasoning models without tools: low effort = fast replies. Not sent with tools – GPT-5.4 and later
+            # reject tools + reasoning_effort on /v1/chat/completions (verified 2026-12-05); their default is fast.
+            from backend.services import kv
+            kw["reasoning_effort"] = kv.get("ai_effort", "low")
         try:
             if on_text is None or not self.streams_tools:
                 resp = self.client().chat.completions.create(**kw)
@@ -423,16 +428,35 @@ def parse(spec: str | None) -> tuple[str, str] | None:
     return (pid, model) if pid in PROVIDERS and model else None
 
 
+AGENT_TASK = {"developer": "code", "evolution": "code", "research": "research", "market": "reasoning"}
+
+
+def _auto_pick(task: str) -> tuple[str, str]:
+    from core.intelligence import router
+    c = router.candidates(task)
+    if not c:
+        raise ProviderError("Auto has no configured AI provider to choose from (Settings → API keys).", "not_configured")
+    return c[0]
+
+
 def default_selection() -> tuple[str, str]:
+    """The default provider and model. With Auto as the default, work that is not a conversation (briefings,
+    summaries) gets Auto's quick-task model."""
     from backend.services import kv
     pid = kv.get("ai_provider", "openai")
+    if pid == "auto":
+        return _auto_pick("quick")
     if pid not in PROVIDERS:
         pid = "openai"
     return pid, model_for(pid)
 
 
 def selection(conversation_id: int | None = None) -> tuple[str, str]:
-    """Provider and model for a conversation: its own choice if the owner switched it, else the default."""
+    """Provider and model for a conversation: its own choice if the owner switched it, else the default.
+    ("auto", "") when the conversation is on Auto – the router then picks per request (core/intelligence/router.py)."""
+    from core.intelligence import router
+    if router.is_auto(conversation_id):
+        return "auto", ""
     from backend.services import kv
     if conversation_id is not None:
         own = parse((kv.get("ai_conversation_models", {}) or {}).get(str(conversation_id)))
@@ -442,6 +466,12 @@ def selection(conversation_id: int | None = None) -> tuple[str, str]:
 
 
 def agent_selection(agent: str) -> tuple[str, str]:
-    """Model for a specialist agent (delegate): its assigned model if set, else the default."""
+    """Model for a specialist agent (delegate): its assigned model if set, else the default (on Auto: the strongest
+    model for that agent's kind of work)."""
     from backend.services import kv
-    return parse((kv.get("agent_models", {}) or {}).get(agent)) or default_selection()
+    own = parse((kv.get("agent_models", {}) or {}).get(agent))
+    if own:
+        return own
+    if kv.get("ai_provider", "openai") == "auto":
+        return _auto_pick(AGENT_TASK.get(agent, "quick"))
+    return default_selection()

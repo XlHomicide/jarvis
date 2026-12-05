@@ -308,7 +308,7 @@ def create_conversation(p: Principal = Auth):
 
 @app.get("/api/conversations/{cid}/messages")
 def conversation_messages(cid: int, p: Principal = Auth):
-    return db.query("SELECT id, role, content, source, created_at, model FROM messages WHERE conversation_id=? "
+    return db.query("SELECT id, role, content, source, created_at, model, route FROM messages WHERE conversation_id=? "
                     "AND role IN ('user','assistant') AND content IS NOT NULL AND content!='' ORDER BY id", (cid,))
 
 
@@ -899,9 +899,9 @@ def settings_put(body: PrefsIn, p: Principal = Auth):
             raise HTTPException(400, "ai_effort must be low, medium or high")
         if k == "ai_provider":
             from core.intelligence import providers as _pv
-            if v not in _pv.PROVIDERS:
-                raise HTTPException(400, f"ai_provider must be one of: {', '.join(_pv.PROVIDERS)}")
-            ok, why = _pv.get(v).configured()
+            if v not in _pv.PROVIDERS and v != "auto":
+                raise HTTPException(400, f"ai_provider must be auto or one of: {', '.join(_pv.PROVIDERS)}")
+            ok, why = _pv.get(v).configured() if v != "auto" else (True, "")
             if not ok:
                 raise HTTPException(409, f"Cannot switch to {_pv.get(v).name}: {why}")
         if k == "stt_provider" and v not in ("auto", "whisper"):

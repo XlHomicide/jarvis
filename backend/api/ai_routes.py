@@ -32,7 +32,12 @@ def _provider(pid: str) -> pv.Provider:
 
 
 def _state() -> dict:
-    dp, dm = pv.default_selection()
+    from core.intelligence import router
+    auto = kv.get("ai_provider", "openai") == "auto"
+    try:
+        dp, dm = ("auto", "auto") if auto else pv.default_selection()
+    except pv.ProviderError:
+        dp, dm = "auto", "auto"
     out = []
     for p in pv.PROVIDERS.values():
         ok, why = p.configured()
@@ -82,8 +87,21 @@ def _changed():
     bus.publish("ai.model", _state()["default"])
 
 
+@router.get("/auto")
+def auto_plan(p: Principal = Auth):
+    """What Auto would use for each kind of task right now (configured providers and listed models only)."""
+    from core.intelligence import router as rt
+    return {task: {"label": rt.LABEL[task], "candidates": [f"{a}:{b}" for a, b in rt.candidates(task)]}
+            for task in rt.PREFS}
+
+
 @router.put("/default")
 def set_default(c: Choice, p: Principal = Auth):
+    if c.provider == "auto":
+        kv.set("ai_provider", "auto")
+        audit(p, "ai.default_model", {"provider": "auto"}, "ok", None, "ai", "safe")
+        _changed()
+        return _state()
     pid, model = _check(c)
     chosen = dict(kv.get("ai_models", {}) or {})
     chosen[pid] = model
@@ -105,6 +123,8 @@ def set_conversation(cid: int, c: ConvChoice, p: Principal = Auth):
     conv = dict(kv.get("ai_conversation_models", {}) or {})
     if not c.provider:
         conv.pop(str(cid), None)
+    elif c.provider == "auto":
+        conv[str(cid)] = "auto"
     else:
         pid, model = _check(Choice(provider=c.provider, model=c.model or ""))
         conv[str(cid)] = f"{pid}:{model}"

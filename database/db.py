@@ -153,6 +153,10 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE approvals ADD COLUMN decided_via TEXT;
     """,
+    # why Auto chose the model that wrote a reply ("Auto: coding task → strongest available")
+    """
+    ALTER TABLE messages ADD COLUMN route TEXT;
+    """,
 ]
 
 

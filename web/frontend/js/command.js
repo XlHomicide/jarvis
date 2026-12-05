@@ -156,9 +156,17 @@ export async function command(root) {
     date.textContent = d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: "numeric" }).toUpperCase(); };
   tick();
   const provider = kv("PROVIDER", (status.provider || "openai").toUpperCase()), model = kv("MODEL", (status.model || "").split(":").slice(1).join(":"));
-  const switcher = modelSwitcher(() => cid, (spec) => {          // AI CORE shows this conversation's model
-    const i = spec.indexOf(":"); provider.v.textContent = spec.slice(0, i).toUpperCase(); model.v.textContent = spec.slice(i + 1);
-  });
+  let chosen = "", lastUsed = "";                                // AI CORE shows this conversation's model
+  const showModel = () => {
+    if (chosen === "auto") {                                      // Auto: the model that answered last, if any
+      const i = lastUsed.indexOf(":");
+      provider.v.textContent = lastUsed && i > 0 ? `AUTO → ${lastUsed.slice(0, i).toUpperCase()}` : "AUTO";
+      model.v.textContent = lastUsed && i > 0 ? lastUsed.slice(i + 1) : "best per task";
+    } else if (chosen) {
+      const i = chosen.indexOf(":"); provider.v.textContent = chosen.slice(0, i).toUpperCase(); model.v.textContent = chosen.slice(i + 1);
+    }
+  };
+  const switcher = modelSwitcher(() => cid, (spec) => { chosen = spec; showModel(); });
   const agent = kv("ACTIVE AGENT", "JARVIS core"), activity = kv("ACTIVITY", "Standing by");
   const coreUp = kv("CORE UPTIME", duration(status.uptime));
   const integ = h("div", { class: "integ" }), mods = h("div", { class: "integ" });
@@ -225,8 +233,9 @@ export async function command(root) {
 
   const addMsg = (m) => {
     if (m.role !== "user" && m.role !== "assistant") return;
+    if (m.role === "assistant" && m.model && m.model.includes(":") && !m.model.startsWith("jarvis:")) { lastUsed = m.model; showModel(); }
     const el = h("div", { class: `cc-msg ${m.role}` }, h("div", { class: "who" }, m.role === "user" ? (m.source && m.source !== "web" && m.source !== "desktop" ? m.source.toUpperCase() : "YOU") : "JARVIS",
-      h("span", {}, fmtClock(m.created_at)), m.role === "assistant" && m.model ? h("span", { class: "model" }, modelLabel(m.model)) : null), h("div", { class: "body" }, m.content));
+      h("span", {}, fmtClock(m.created_at)), m.role === "assistant" && m.model ? h("span", { class: "model", title: m.route || "" }, modelLabel(m.model), m.route ? h("span", { class: "route" }, ` · ${m.route.replace(/^Auto: /, "auto: ").replace(/ → strongest available/, "")}`) : null) : null), h("div", { class: "body" }, m.content));
     if (m.role === "assistant") el.append(h("button", { class: "say", title: "Speak this reply", onclick: () => voice.say(m.content) }, "🔊"));
     if (m.role === "assistant" && live) { live.remove(); live = null; }   // the streamed bubble becomes the final message
     msgs.insertBefore(el, thinking);
@@ -246,7 +255,7 @@ export async function command(root) {
     msgs.scrollTop = msgs.scrollHeight;
   };
   async function load() {
-    set(msgs, thinking);
+    set(msgs, thinking); lastUsed = "";
     switcher.refresh();
     if (!cid) { msgs.prepend(h("div", { class: "cc-empty" }, `Good ${new Date().getHours() < 12 ? "morning" : new Date().getHours() < 18 ? "afternoon" : "evening"}. How can I help?`)); return; }
     (await get(`/api/conversations/${cid}/messages`)).forEach(addMsg);
@@ -312,7 +321,7 @@ export async function command(root) {
   const timers = [setInterval(tick, 1000), setInterval(() => get("/api/status").then((s) => {
     coreUp.v.textContent = duration(s.uptime); notes.v.textContent = String(s.unread_notifications);
     tasks.v.textContent = String(s.open_tasks); approvals.v.textContent = String(s.pending_approvals);
-    provider.v.textContent = (s.provider || "openai").toUpperCase(); model.v.textContent = s.model;
+    switcher.refresh();
   }).catch(() => {}), 30000), setInterval(loadModules, 60000), setInterval(loadEngine, 60000)];
   const stopAnim = animate(view);
 
