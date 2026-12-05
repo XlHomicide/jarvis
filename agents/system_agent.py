@@ -137,3 +137,102 @@ def run_diagnostics(a):
                _p(fix={"type": "string", "required": True}), risk="dangerous")
 def apply_diagnostic_fix(a):
     return diag.apply_fix(a["fix"])
+
+
+# ------------------------------------------------------------------ full system control (keyboard/mouse, drives,
+# packages, network, background jobs). Risk rules: reading is safe; acting on the desktop is moderate (runs at once on
+# the desktop, needs approval from the iPhone); anything using root is dangerous and privileged (desktop or Face ID).
+from core.computer_control import control, jobs  # noqa: E402
+
+
+def _escalating_job(a):
+    return _escalates(a.get("command", ""))
+
+
+@registry.tool(S, "system_capabilities", "What this computer offers JARVIS: available command-line tools and package "
+               "managers, whether sudo works without a password, the display.")
+def system_capabilities(a):
+    return control.capabilities()
+
+
+@registry.tool(S, "keyboard_type", "Type text into the focused window on the owner's desktop (as if typed on the keyboard).",
+               _p(text={"type": "string", "required": True}), risk="moderate")
+def keyboard_type(a):
+    return control.type_text(a["text"])
+
+
+@registry.tool(S, "keyboard_keys", "Press keys / shortcuts on the owner's desktop, e.g. 'ctrl+s', 'Return', 'alt+Tab' "
+               "(several separated by spaces).", _p(keys={"type": "string", "required": True}), risk="moderate")
+def keyboard_keys(a):
+    return control.press_keys(a["keys"])
+
+
+@registry.tool(S, "mouse_control", "Move / click / double-click / scroll the mouse on the owner's desktop (screen pixels).",
+               _p(action={"type": "string", "enum": ["move", "click", "double_click", "scroll_up", "scroll_down"], "required": True},
+                  x={"type": "integer"}, y={"type": "integer"}, button={"type": "integer"}, amount={"type": "integer"}),
+               risk="moderate")
+def mouse_control(a):
+    return control.mouse(a["action"], a.get("x"), a.get("y"), int(a.get("button") or 1), int(a.get("amount") or 3))
+
+
+@registry.tool(S, "list_windows", "List visible windows on the owner's desktop and which one is active.")
+def list_windows(a):
+    return {"active": control.active_window(), "windows": control.list_windows()}
+
+
+@registry.tool(S, "focus_window", "Bring a window to the front by (part of) its title.",
+               _p(title={"type": "string", "required": True}), risk="moderate")
+def focus_window(a):
+    return control.focus_window(a["title"])
+
+
+@registry.tool(S, "drives_and_usb", "Disks, partitions, mounted drives, USB sticks and USB devices.")
+def drives_and_usb(a):
+    return control.drives()
+
+
+@registry.tool(S, "mount_drive", "Mount or unmount a removable drive/partition (udisks, as the owner – no root).",
+               _p(device={"type": "string", "required": True}, unmount={"type": "boolean"}), risk="moderate")
+def mount_drive(a):
+    return control.mount(a["device"], bool(a.get("unmount")))
+
+
+def _pkg_risk(a):
+    if a.get("action") not in control.MUTATING_PKG:
+        return "safe", "read-only package query"
+    return "dangerous", f"{a.get('action')} with {a.get('manager')} changes installed software"
+
+
+@registry.tool(S, "manage_package", "Install / remove / update software with apt (uses sudo), pip (user site), pipx or "
+               "npm; or search / show info / list upgradable. Changes always need the owner's approval.",
+               _p(manager={"type": "string", "enum": list(control.MANAGERS), "required": True},
+                  action={"type": "string", "enum": ["install", "remove", "update", "upgrade", "search", "info", "list_upgradable"], "required": True},
+                  name={"type": "string"}),
+               risk=_pkg_risk, local_approval_only=lambda a: a.get("manager") == "apt" and a.get("action") in control.MUTATING_PKG)
+def manage_package(a):
+    return control.package(a["manager"], a["action"], a.get("name"))
+
+
+@registry.tool(S, "network_info", "Network interfaces and addresses, default route, NetworkManager devices and nearby Wi-Fi.")
+def network_info(a):
+    return control.network()
+
+
+@registry.tool(S, "run_background", "Start a long-running shell command in the background (survives JARVIS restarts); "
+               "returns a job id. The owner is notified when it finishes. Same approval rules as run_command.",
+               _p(command={"type": "string", "required": True}, cwd={"type": "string"}),
+               risk=_cmd_risk, local_approval_only=_escalating_job)
+def run_background(a):
+    return jobs.start(a["command"], a.get("cwd"))
+
+
+@registry.tool(S, "job_status", "Status, exit code and latest output of a background job (or the recent jobs if no id).",
+               _p(job_id={"type": "integer"}, lines={"type": "integer"}))
+def job_status(a):
+    return jobs.get(int(a["job_id"]), int(a.get("lines") or 60)) if a.get("job_id") else jobs.recent()
+
+
+@registry.tool(S, "stop_job", "Stop a background job started by JARVIS (signals only that job's own processes).",
+               _p(job_id={"type": "integer", "required": True}), risk="moderate")
+def stop_job(a):
+    return jobs.stop(int(a["job_id"]))

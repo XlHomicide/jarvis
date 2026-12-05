@@ -36,16 +36,31 @@ class PathNotAllowed(PermissionError):
     pass
 
 
-def resolve(path: str) -> Path:
-    """Expand and confine a path to the configured allowed roots (default: home)."""
+def _roots() -> list[Path]:
+    return [Path(r).expanduser().resolve() for r in kv.get("allowed_roots", ["~"])] + [settings.data_dir.resolve()]
+
+
+def _expand(path: str) -> Path:
     p = Path(os.path.expandvars(str(path))).expanduser()
     if not p.is_absolute():
         p = Path.home() / p
-    p = p.resolve()
-    roots = [Path(r).expanduser().resolve() for r in kv.get("allowed_roots", ["~"])] + [settings.data_dir.resolve()]
-    if not any(p == r or r in p.parents for r in roots):
-        raise PathNotAllowed(f"{p} is outside the folders JARVIS may manage ({', '.join(map(str, roots))})")
-    return p
+    return p.resolve()
+
+
+def outside_roots(path: str | None) -> bool:
+    """True when ``path`` is outside the owner's everyday folders (home by default): changing it is privileged
+    (approved on the desktop or with Face ID)."""
+    if not path:
+        return False
+    p = _expand(path)
+    return not any(p == r or r in p.parents for r in _roots())
+
+
+def resolve(path: str) -> Path:
+    """Expand a path. Any path the JARVIS user can reach is allowed – Linux's own permissions still apply (a
+    'Permission denied' is reported as such). Changes outside the owner's folders are gated by the file tools'
+    risk rules (privileged approval), not refused here."""
+    return _expand(path)
 
 
 def _record(op: str, src: Path | None, dst: Path | None, recycle: Path | None = None, size: int = 0) -> int:

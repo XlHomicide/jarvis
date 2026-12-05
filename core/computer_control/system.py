@@ -6,6 +6,7 @@ from __future__ import annotations
 import configparser
 import difflib
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -144,9 +145,15 @@ def run_command(command: str, cwd: str | None = None, timeout: int = 60) -> dict
     start = time.time()
     proc = subprocess.run(command, shell=True, cwd=wd, capture_output=True, text=True,
                           timeout=max(1, min(timeout, 900)), env=gui_env(), executable="/bin/bash")
-    return {"command": command, "cwd": wd, "exit_code": proc.returncode,
-            "stdout": proc.stdout[-8000:], "stderr": proc.stderr[-4000:],
-            "duration_s": round(time.time() - start, 2)}
+    out = {"command": command, "cwd": wd, "exit_code": proc.returncode, "succeeded": proc.returncode == 0,
+           "stdout": proc.stdout[-8000:], "stderr": proc.stderr[-4000:],
+           "duration_s": round(time.time() - start, 2)}
+    if proc.returncode and re.search(r"permission denied|operation not permitted|are you root|must be run as root|"
+                                     r"a password is required|EACCES", proc.stderr + proc.stdout, re.I):
+        out["permission_denied"] = True
+        out["note"] = ("Linux denied permission – this did NOT succeed. It needs root: run it again with sudo "
+                       "(privileged approval on the desktop or with Face ID).")
+    return out
 
 
 def run_argv(argv: list[str], timeout: int = 30) -> tuple[int, str, str]:

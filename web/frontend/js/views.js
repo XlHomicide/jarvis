@@ -373,7 +373,7 @@ async function files(root) {
 // =================================================================== SYSTEM (processes, apps, docker, services)
 async function system(root) {
   let tab = "processes"; const body = h("div");
-  const tabs = h("div", { class: "tabs" }, [["processes", "Processes"], ["apps", "Applications"], ["docker", "Docker"], ["terminal", "Command"]].map(([t, l]) => h("button", { "data-t": t, onclick: () => { tab = t; render(); } }, l)));
+  const tabs = h("div", { class: "tabs" }, [["processes", "Processes"], ["apps", "Applications"], ["docker", "Docker"], ["terminal", "Command"], ["jobs", "Background jobs"]].map(([t, l]) => h("button", { "data-t": t, onclick: () => { tab = t; render(); } }, l)));
   async function render() {
     tabs.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.t === tab));
     if (tab === "processes") {
@@ -398,13 +398,30 @@ async function system(root) {
         h("div", { style: { height: "16px" } }),
         h("div", { class: "grid g2" }, card("Images", h("div", { class: "list" }, d.images.map((i) => h("div", { class: "item" }, h("div", { class: "grow title" }, `${i.Repository}:${i.Tag}`), h("span", { class: "mono" }, i.Size))))),
           card("Volumes", h("div", { class: "list" }, d.volumes.map((v) => h("div", { class: "item" }, h("div", { class: "grow title mono" }, v.Name)))))));
-    } else {
+    } else if (tab === "terminal") {
       const inp = h("input", { class: "input mono", placeholder: "e.g. df -h   (read-only commands run instantly; others need approval)" });
       const out = h("pre", { class: "out" }, "");
       const go = async () => { const r = await tool("run_command", { command: inp.value });
         out.textContent = r.ok ? `$ ${r.result.command}\n${r.result.stdout}${r.result.stderr ? "\n" + r.result.stderr : ""}\n[exit ${r.result.exit_code}]` : (r.message || r.error); };
       inp.addEventListener("keydown", (e) => e.key === "Enter" && go());
-      set(body, card("Controlled command execution", h("div", { class: "col" }, h("div", { class: "row" }, inp, btn("Run", go, "primary"), isDesktop ? btn("Open terminal", () => tool("open_terminal")) : null), out)));
+      const bg = async () => { const r = await tool("run_background", { command: inp.value });
+        out.textContent = r.ok ? `Started background job #${r.result.job_id} – see Background jobs; you'll be notified when it finishes.` : (r.message || r.error); };
+      set(body, card("Controlled command execution", h("div", { class: "col" }, h("div", { class: "row wrap" }, inp, btn("Run", go, "primary"), btn("Run in background", bg), isDesktop ? btn("Open terminal", () => tool("open_terminal")) : null),
+        h("div", { class: "muted", style: { fontSize: "12px" } }, "Read-only commands run at once. Changes need your approval; sudo / system changes are approved on the desktop or with Face ID on the iPhone."), out)));
+    } else if (tab === "jobs") {
+      const list = await get("/api/jobs");
+      const detail = h("pre", { class: "out", style: { maxHeight: "420px", overflow: "auto", whiteSpace: "pre-wrap" } }, "Select a job to see its output.");
+      let shownJob = null;
+      const show = async (id) => { shownJob = id; const j = await get(`/api/jobs/${id}?lines=300`);
+        detail.textContent = `$ ${j.command}\n(cwd ${j.cwd})\n\n${j.output_tail || "(no output yet)"}\n\n[${j.status}${j.exit_code !== null ? ` · exit ${j.exit_code}` : ""}]`; detail.scrollTop = detail.scrollHeight; };
+      set(body, card("Background jobs", h("div", { class: "col" },
+        list.length ? h("table", { class: "table" }, h("tr", {}, ["#", "Command", "Status", "Started", ""].map((x) => h("th", {}, x))),
+          list.map((j) => h("tr", {}, h("td", {}, j.id), h("td", { class: "mono" }, j.command.slice(0, 70)),
+            h("td", {}, pill(j.status === "finished" ? (j.exit_code === 0 ? "done" : `failed (${j.exit_code ?? "killed"})`) : j.status, j.status === "running" ? "warn" : j.exit_code === 0 ? "ok" : "err")),
+            h("td", { class: "muted" }, ago(j.started_at)),
+            h("td", {}, btn("Output", () => show(j.id), "sm"), j.status === "running" ? btn("Stop", async () => { await tool("stop_job", { job_id: j.id }); render(); }, "sm danger") : null)))) : empty("No background jobs yet. Start one from Command → Run in background, or ask JARVIS."),
+        detail)));
+      const t = setInterval(() => { if (tab !== "jobs" || !document.body.contains(detail)) return clearInterval(t); if (shownJob) show(shownJob); }, 3000);
     }
   }
   root.append(head("System control", "Applications, processes, Docker and commands on the Kali machine"), tabs, body);

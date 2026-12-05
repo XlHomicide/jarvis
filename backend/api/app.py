@@ -64,6 +64,8 @@ async def lifespan(app: FastAPI):
     if not os.environ.get("JARVIS_OFFLINE_TESTS"):
         from core.intelligence import providers as _providers
         _providers.warm()  # AI libraries + connections + model lists ready before the first question
+        from core.computer_control import jobs as _jobs
+        _jobs.ensure_monitor()  # background jobs started before a restart are watched again
     log.info("JARVIS core %s started on %s:%s", VERSION, settings.host, settings.port)
     notifications.notify("JARVIS online", f"Core v{VERSION} started.", category="system", desktop=False)
     yield
@@ -511,6 +513,21 @@ def sys_processes(sort: str = "cpu", p: Principal = Auth):
 @app.get("/api/system/apps")
 def sys_apps(p: Principal = Auth):
     return system.list_apps()
+
+
+@app.get("/api/jobs")
+def jobs_list(p: Principal = Auth):
+    from core.computer_control import jobs as _jobs
+    return _jobs.recent(30)
+
+
+@app.get("/api/jobs/{jid}")
+def job_detail(jid: int, lines: int = 200, p: Principal = Auth):
+    from core.computer_control import jobs as _jobs
+    try:
+        return _jobs.get(jid, lines)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc))
 
 
 @app.get("/api/system/docker")

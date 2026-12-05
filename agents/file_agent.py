@@ -12,40 +12,53 @@ def _p(required=(), **props):
     return {"type": "object", "properties": props, "required": list(required)}
 
 
+def _scoped(base: str, *keys: str):
+    """Risk for a file change: ``base`` inside the owner's folders; outside them (system files) it is dangerous and
+    privileged – approved on the desktop or with Face ID on the iPhone."""
+    def outside(a):
+        return any(files.outside_roots(a.get(k)) for k in keys)
+
+    def risk(a):
+        if outside(a):
+            return "dangerous", "Changes files outside your home folder (system files) – privileged approval."
+        return base, ""
+    return {"risk": risk, "local_approval_only": outside}
+
+
 @registry.tool(F, "list_directory", "List a directory's contents.", _p(path=STR, show_hidden={"type": "boolean"}))
 def list_directory(a):
     return files.list_dir(a.get("path", "~"), bool(a.get("show_hidden")))
 
 
-@registry.tool(F, "create_folder", "Create a folder (parents included).", _p(["path"], path=STR), risk="moderate")
+@registry.tool(F, "create_folder", "Create a folder (parents included).", _p(["path"], path=STR), **_scoped("moderate", "path"))
 def create_folder(a):
     return files.create_folder(a["path"])
 
 
-@registry.tool(F, "copy_file", "Copy a file or folder.", _p(["src", "dst"], src=STR, dst=STR), risk="moderate")
+@registry.tool(F, "copy_file", "Copy a file or folder.", _p(["src", "dst"], src=STR, dst=STR), **_scoped("moderate", "dst"))
 def copy_file(a):
     return files.copy(a["src"], a["dst"])
 
 
-@registry.tool(F, "move_file", "Move a file or folder (undoable).", _p(["src", "dst"], src=STR, dst=STR), risk="moderate")
+@registry.tool(F, "move_file", "Move a file or folder (undoable).", _p(["src", "dst"], src=STR, dst=STR), **_scoped("moderate", "src", "dst"))
 def move_file(a):
     return files.move(a["src"], a["dst"])
 
 
 @registry.tool(F, "rename_file", "Rename a file or folder (undoable).", _p(["path", "new_name"], path=STR, new_name=STR),
-               risk="moderate")
+               **_scoped("moderate", "path"))
 def rename_file(a):
     return files.rename(a["path"], a["new_name"])
 
 
 @registry.tool(F, "recycle_file", "Delete a file/folder reversibly by moving it to the JARVIS recycle bin.",
-               _p(["path"], path=STR), risk="moderate")
+               _p(["path"], path=STR), **_scoped("moderate", "path"))
 def recycle_file(a):
     return files.recycle(a["path"])
 
 
 @registry.tool(F, "delete_permanently", "Permanently delete a file or folder (cannot be undone).",
-               _p(["path"], path=STR), risk="dangerous")
+               _p(["path"], path=STR), **_scoped("dangerous", "path"))
 def delete_permanently(a):
     return files.delete_permanently(a["path"])
 
@@ -105,7 +118,7 @@ def organise_preview(a):
 
 @registry.tool(F, "organise_folder",
                "Organise a folder (e.g. Downloads, Desktop) by moving files into Images/Documents/Archives/... "
-               "subfolders. Every move is undoable.", _p(path=STR), risk="moderate")
+               "subfolders. Every move is undoable.", _p(path=STR), **_scoped("moderate", "path"))
 def organise_folder(a):
     return files.organise_apply(a.get("path", "~/Downloads"))
 
