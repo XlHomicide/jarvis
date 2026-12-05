@@ -1,0 +1,30 @@
+# secrets & local config — never commit
+.env
+*.env
+!.env.example
+*.key
+*.secret
+*.token
+*.pem
+
+# runtime data
+*.db
+*.db-wal
+*.db-shm
+data/
+logs/
+*.log
+
+# environments & builds
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+desktop/dist/
+desktop/out/
+.DS_Store
+
+# local-only reports (contain personal file listings)
+docs/CLEANUP_REPORT.md

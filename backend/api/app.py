@@ -1,0 +1,835 @@
+"""FastAPI application – the single backend for desktop, web/iPhone and phone calls."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+import agents  # noqa: F401  (registers tools)
+from backend.services import briefing, kv, notifications, personal
+from core import config
+from core.computer_control import files, system
+from core.config import ROOT_DIR, VERSION, settings
+from core.events import bus
+from core.intelligence import engine
+from core.monitoring import monitor
+from core.orchestration.registry import registry
+from core.scheduler.scheduler import scheduler
+from database.db import db
+from diagnostics import engine as diag
+from memory import store
+from security import auth
+from security.auth import Principal
+from security.secrets import mask, secret_store
+from updater.manager import updater
+
+log = logging.getLogger("jarvis.api")
+WEB_DIR = ROOT_DIR / "web" / "frontend"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.migrate()
+    bus.bind_loop(asyncio.get_running_loop())
+    scheduler.start()
+    log.info("JARVIS core %s started on %s:%s", VERSION, settings.host, settings.port)
+    notifications.notify("JARVIS online", f"Core v{VERSION} started.", category="system", desktop=False)
+    yield
+    log.info("JARVIS core shutting down")
+    await scheduler.stop()
+    db.close()
+
+
+app = FastAPI(title="JARVIS", version=VERSION, lifespan=lifespan, docs_url=None, redoc_url=None)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    resp.headers.setdefault("Permissions-Policy", "microphone=(self), camera=()")
+    resp.headers.setdefault("Content-Security-Policy",
+                            "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
+                            "connect-src 'self' ws: wss:; style-src 'self' 'unsafe-inline'; script-src 'self'")
+    return resp
+
+
+# ------------------------------------------------------------------ auth dependency
+PROXY_HEADERS = ("x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "forwarded", "tailscale-user-login",
+                 "cf-connecting-ip", "x-real-ip")
+
+
+def effective_ip(host: str | None, headers) -> str:
+    """Requests relayed by a local reverse proxy/tunnel (tailscale serve, cloudflared…) arrive from
+    127.0.0.1 but are remote: never treat them as local desktop traffic."""
+    if any(h in headers for h in PROXY_HEADERS):
+        return "proxied"
+    return host or ""
+
+
+def client_ip(request: Request) -> str:
+    return effective_ip(request.client.host if request.client else "", request.headers)
+
+
+def _token_from(request: Request) -> str | None:
+    h = request.headers.get("authorization", "")
+    if h.lower().startswith("bearer "):
+        return h[7:].strip()
+    return request.cookies.get("jarvis_token") or request.query_params.get("token")
+
+
+def principal(request: Request) -> Principal:
+    p = auth.authenticate(_token_from(request), client_ip(request))
+    if not p:
+        raise HTTPException(401, "Not authenticated")
+    return p
+
+
+def local_only(p: Principal = Depends(principal)) -> Principal:
+    if not p.is_local:
+        raise HTTPException(403, "This operation is only available from the desktop app on the JARVIS computer.")
+    return p
+
+
+Auth = Depends(principal)
+
+
+# ------------------------------------------------------------------ public
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "version": VERSION, "time": time.time(), "uptime": time.time() - scheduler.started_at,
+            "clients": bus.client_count}
+
+
+@app.get("/api/auth/state")
+def auth_state(request: Request):
+    return {"setup_required": auth.user_count() == 0, "local": client_ip(request) in auth.LOOPBACK}
+
+
+class Credentials(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/api/auth/setup")
+def auth_setup(body: Credentials, request: Request):
+    if auth.user_count() > 0:
+        raise HTTPException(409, "Owner account already exists")
+    if client_ip(request) not in auth.LOOPBACK:
+        raise HTTPException(403, "Initial setup must be done on the JARVIS computer itself")
+    try:
+        auth.create_user(body.username, body.password)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return _login_response(auth.issue_token(body.username, "owner"))
+
+
+@app.post("/api/auth/login")
+def auth_login(body: Credentials, request: Request):
+    try:
+        token = auth.login(body.username, body.password, client_ip(request))
+    except PermissionError as exc:
+        raise HTTPException(401, str(exc))
+    return _login_response(token)
+
+
+def _login_response(token: str) -> JSONResponse:
+    resp = JSONResponse({"token": token})
+    resp.set_cookie("jarvis_token", token, httponly=True, samesite="strict", secure=False, max_age=auth.TOKEN_TTL)
+    return resp
+
+
+@app.post("/api/auth/logout")
+def auth_logout(p: Principal = Auth):
+    if p.jti:
+        auth.revoke(p.jti)
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie("jarvis_token")
+    return resp
+
+
+class PasswordChange(BaseModel):
+    current: str
+    new: str
+
+
+@app.post("/api/auth/password")
+def change_password(body: PasswordChange, p: Principal = Auth):
+    user = db.one("SELECT * FROM users ORDER BY id LIMIT 1") if p.is_local else db.one(
+        "SELECT * FROM users WHERE username=?", (p.username,))
+    if not user or not auth.verify_password(body.current, user["password_hash"]):
+        raise HTTPException(400, "Current password is incorrect")
+    try:
+        auth.set_password(user["username"], body.new)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True}
+
+
+@app.get("/api/me")
+def me(p: Principal = Auth):
+    return {"username": p.username, "client": p.client, "local": p.is_local, "version": VERSION}
+
+
+# ------------------------------------------------------------------ websocket
+@app.websocket("/ws")
+async def ws(websocket: WebSocket):
+    token = websocket.query_params.get("token") or websocket.cookies.get("jarvis_token")
+    ip = effective_ip(websocket.client.host if websocket.client else "", websocket.headers)
+    p = auth.authenticate(token, ip)
+    if not p:
+        await websocket.close(code=4401)
+        return
+    await websocket.accept()
+    q = bus.subscribe()
+    await websocket.send_text(json.dumps({"event": "hello", "data": {"client": p.client, "version": VERSION}}))
+
+    async def pump():
+        while True:
+            msg = await q.get()
+            await websocket.send_text(msg)
+
+    sender = asyncio.create_task(pump())
+    try:
+        while True:
+            data = await websocket.receive_text()
+            if data == "ping":
+                await websocket.send_text('{"event":"pong"}')
+    except WebSocketDisconnect:
+        pass
+    finally:
+        sender.cancel()
+        bus.unsubscribe(q)
+
+
+# ------------------------------------------------------------------ chat
+class ChatIn(BaseModel):
+    message: str
+    conversation_id: int | None = None
+    voice: bool = False
+
+
+@app.post("/api/chat")
+def chat(body: ChatIn, p: Principal = Auth):
+    if not body.message.strip():
+        raise HTTPException(400, "Empty message")
+    return engine.chat(body.message.strip(), p, body.conversation_id, voice=body.voice)
+
+
+@app.get("/api/conversations")
+def conversations(p: Principal = Auth):
+    return db.query("SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id=c.id AND m.role IN ('user','assistant')) AS n "
+                    "FROM conversations c ORDER BY updated_at DESC LIMIT 100")
+
+
+@app.post("/api/conversations")
+def create_conversation(p: Principal = Auth):
+    return {"id": engine.new_conversation(p.client)}
+
+
+@app.get("/api/conversations/{cid}/messages")
+def conversation_messages(cid: int, p: Principal = Auth):
+    return db.query("SELECT id, role, content, source, created_at FROM messages WHERE conversation_id=? "
+                    "AND role IN ('user','assistant') AND content IS NOT NULL AND content!='' ORDER BY id", (cid,))
+
+
+@app.delete("/api/conversations/{cid}")
+def delete_conversation(cid: int, p: Principal = Auth):
+    db.execute("DELETE FROM conversations WHERE id=?", (cid,))
+    bus.publish("conversation.deleted", {"id": cid})
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ voice
+@app.post("/api/voice/transcribe")
+async def voice_transcribe(audio: UploadFile = File(...), language: str = Form("en"), p: Principal = Auth):
+    from voice import fish_audio
+    data = await audio.read()
+    if len(data) > 25 * 2**20:
+        raise HTTPException(413, "Audio too large")
+    try:
+        return await asyncio.to_thread(fish_audio.transcribe, data, audio.filename or "speech.webm", language)
+    except Exception as exc:
+        raise HTTPException(502, str(exc))
+
+
+class SpeakIn(BaseModel):
+    text: str
+    local: bool = False
+
+
+@app.post("/api/voice/speak")
+async def voice_speak(body: SpeakIn, p: Principal = Auth):
+    from voice import fish_audio
+    try:
+        if body.local:
+            if not p.is_local:
+                raise HTTPException(403, "Local playback only from the desktop")
+            return await asyncio.to_thread(fish_audio.speaker.say, body.text)
+        path = await asyncio.to_thread(fish_audio.synthesize, body.text)
+        return {"url": f"/api/voice/audio/{path.name}"}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, str(exc))
+
+
+@app.post("/api/voice/stop")
+def voice_stop(p: Principal = Auth):
+    from voice import fish_audio
+    stopped = fish_audio.speaker.stop()
+    bus.publish("voice.stop", {})
+    return {"stopped": stopped}
+
+
+@app.get("/api/voice/audio/{name}")
+def voice_audio(name: str, p: Principal = Auth):
+    path = (settings.audio_dir / name).resolve()
+    if path.parent != settings.audio_dir.resolve() or not path.exists():
+        raise HTTPException(404)
+    return FileResponse(path, media_type="audio/mpeg")
+
+
+@app.get("/api/voice/status")
+def voice_status(p: Principal = Auth):
+    from voice import fish_audio
+    return {"tts": fish_audio.configured(), "voice_id": bool(config.get("fish_voice_id")),
+            "model": settings.fish_tts_model, "stt_fallback_openai": bool(config.get("openai_api_key"))}
+
+
+# ------------------------------------------------------------------ approvals / operations / agents
+@app.get("/api/approvals")
+def approvals(status: str = "pending", p: Principal = Auth):
+    if status == "pending":
+        return registry.pending()
+    rows = db.query("SELECT * FROM approvals ORDER BY id DESC LIMIT 100")
+    for r in rows:
+        r["params"] = json.loads(r["params"] or "{}")
+    return rows
+
+
+class Decision(BaseModel):
+    approve: bool
+
+
+@app.post("/api/approvals/{aid}")
+def decide(aid: int, body: Decision, p: Principal = Auth):
+    try:
+        return registry.decide(aid, body.approve, p)
+    except KeyError:
+        raise HTTPException(404, "Approval not found")
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@app.get("/api/operations")
+def operations(limit: int = 100, p: Principal = Auth):
+    return db.query("SELECT * FROM operations ORDER BY id DESC LIMIT ?", (min(limit, 500),))
+
+
+@app.get("/api/agents")
+def agents_list(p: Principal = Auth):
+    since = time.time() - 86400
+    stats = {r["agent"]: r for r in db.query(
+        "SELECT agent, COUNT(*) AS runs, SUM(status='ok') AS ok, SUM(status='error') AS errors, MAX(created_at) AS last_run, "
+        "AVG(duration_ms) AS avg_ms FROM agent_runs WHERE created_at>? GROUP BY agent", (since,))}
+    out = []
+    for a in registry.agents.values():
+        tools = [{"name": t, "risk": registry.tools[t].risk if isinstance(registry.tools[t].risk, str) else "per-call",
+                  "description": registry.tools[t].description} for t in a.tools]
+        out.append({"key": a.key, "name": a.name, "description": a.description, "tools": tools,
+                    "stats": stats.get(a.key, {"runs": 0}), "status": "ready"})
+    return out
+
+
+@app.get("/api/agents/runs")
+def agent_runs(p: Principal = Auth):
+    return db.query("SELECT * FROM agent_runs ORDER BY id DESC LIMIT 100")
+
+
+class ToolIn(BaseModel):
+    tool: str
+    args: dict[str, Any] = {}
+
+
+@app.post("/api/tools/execute")
+def execute_tool(body: ToolIn, p: Principal = Auth):
+    """Direct tool execution for UI buttons – same policy and approvals as chat."""
+    return registry.execute(body.tool, body.args, p)
+
+
+# ------------------------------------------------------------------ system / monitoring / diagnostics
+@app.get("/api/system/snapshot")
+def sys_snapshot(p: Principal = Auth):
+    return monitor.snapshot()
+
+
+@app.get("/api/system/history")
+def sys_history(hours: int = 6, p: Principal = Auth):
+    return monitor.history(min(hours, 168))
+
+
+@app.get("/api/system/processes")
+def sys_processes(sort: str = "cpu", p: Principal = Auth):
+    return system.processes(sort, 30)
+
+
+@app.get("/api/system/apps")
+def sys_apps(p: Principal = Auth):
+    return system.list_apps()
+
+
+@app.get("/api/system/docker")
+def sys_docker(p: Principal = Auth):
+    return system.docker_overview()
+
+
+@app.get("/api/diagnostics")
+def diagnostics_last(p: Principal = Auth):
+    return diag.last_run()
+
+
+@app.post("/api/diagnostics/run")
+async def diagnostics_run(p: Principal = Auth):
+    return await asyncio.to_thread(diag.run)
+
+
+@app.get("/api/diagnostics/fixes")
+def diagnostics_fixes(p: Principal = Auth):
+    return [{"name": k, "description": v[0]} for k, v in diag.FIXES.items()]
+
+
+# ------------------------------------------------------------------ files
+@app.get("/api/files/list")
+def files_list(path: str = "~", hidden: bool = False, p: Principal = Auth):
+    try:
+        return files.list_dir(path, hidden)
+    except (PermissionError, FileNotFoundError, NotADirectoryError) as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/files/storage")
+def files_storage(p: Principal = Auth):
+    return files.storage_overview()
+
+
+@app.get("/api/files/analyse")
+async def files_analyse(path: str = "~", p: Principal = Auth):
+    try:
+        return await asyncio.to_thread(files.analyse, path, 45)
+    except PermissionError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/files/recommendations")
+async def files_recs(p: Principal = Auth):
+    return await asyncio.to_thread(files.cleanup_recommendations)
+
+
+@app.get("/api/files/duplicates")
+async def files_dupes(path: str = "~/Downloads", p: Principal = Auth):
+    return await asyncio.to_thread(files.duplicates, path)
+
+
+@app.get("/api/files/history")
+def files_history(p: Principal = Auth):
+    return files.history(200)
+
+
+@app.get("/api/files/download")
+def files_download(path: str, p: Principal = Auth):
+    try:
+        f = files.resolve(path)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    if not f.is_file():
+        raise HTTPException(404)
+    return FileResponse(f, filename=f.name)
+
+
+# ------------------------------------------------------------------ personal: tasks, reminders, notes, calendar
+class TaskIn(BaseModel):
+    title: str | None = None
+    notes: str | None = None
+    due: str | None = None
+    priority: int | None = None
+    status: str | None = None
+
+
+@app.get("/api/tasks")
+def tasks(status: str = "open", p: Principal = Auth):
+    return personal.list_tasks(status)
+
+
+@app.post("/api/tasks")
+def task_add(body: TaskIn, p: Principal = Auth):
+    if not body.title:
+        raise HTTPException(400, "title required")
+    return personal.add_task(body.title, body.notes or "", body.due, body.priority or 2, p.client)
+
+
+@app.patch("/api/tasks/{tid}")
+def task_update(tid: int, body: TaskIn, p: Principal = Auth):
+    return personal.update_task(tid, title=body.title, notes=body.notes, status=body.status, priority=body.priority,
+                                due_at=body.due)
+
+
+@app.delete("/api/tasks/{tid}")
+def task_delete(tid: int, p: Principal = Auth):
+    return {"deleted": personal.delete_task(tid)}
+
+
+class ReminderIn(BaseModel):
+    text: str
+    when: str
+    repeat: str | None = None
+    channel: str = "notify"
+
+
+@app.get("/api/reminders")
+def reminders(p: Principal = Auth):
+    return personal.list_reminders()
+
+
+@app.post("/api/reminders")
+def reminder_add(body: ReminderIn, p: Principal = Auth):
+    try:
+        return personal.add_reminder(body.text, body.when, body.repeat, body.channel)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.delete("/api/reminders/{rid}")
+def reminder_delete(rid: int, p: Principal = Auth):
+    return {"deleted": personal.delete_reminder(rid)}
+
+
+class NoteIn(BaseModel):
+    body: str | None = None
+    title: str | None = None
+
+
+@app.get("/api/notes")
+def notes(q: str = "", p: Principal = Auth):
+    return personal.list_notes(q)
+
+
+@app.post("/api/notes")
+def note_add(body: NoteIn, p: Principal = Auth):
+    if not body.body:
+        raise HTTPException(400, "body required")
+    return personal.add_note(body.body, body.title or "")
+
+
+@app.patch("/api/notes/{nid}")
+def note_update(nid: int, body: NoteIn, p: Principal = Auth):
+    return personal.update_note(nid, body.body, body.title)
+
+
+@app.delete("/api/notes/{nid}")
+def note_delete(nid: int, p: Principal = Auth):
+    return {"deleted": personal.delete_note(nid)}
+
+
+class EventIn(BaseModel):
+    title: str
+    start: str
+    end: str | None = None
+    location: str = ""
+    description: str = ""
+
+
+@app.get("/api/events")
+def events(days: int = 31, start: float | None = None, p: Principal = Auth):
+    return personal.list_events(min(days, 366), start)
+
+
+@app.post("/api/events")
+def event_add(body: EventIn, p: Principal = Auth):
+    try:
+        return personal.add_event(body.title, body.start, body.end, body.location, body.description)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.delete("/api/events/{eid}")
+def event_delete(eid: int, p: Principal = Auth):
+    return {"deleted": personal.delete_event(eid)}
+
+
+@app.post("/api/events/sync")
+async def events_sync(p: Principal = Auth):
+    return await asyncio.to_thread(personal.sync_ics, kv.get("calendar_ics_urls", []))
+
+
+# ------------------------------------------------------------------ briefing, notifications, info
+@app.get("/api/briefing")
+def briefing_latest(p: Principal = Auth):
+    return briefing.latest()
+
+
+@app.post("/api/briefing/run")
+async def briefing_run(speak: bool = False, p: Principal = Auth):
+    return await asyncio.to_thread(briefing.deliver, speak)
+
+
+@app.get("/api/notifications")
+def notif_list(unread: bool = False, p: Principal = Auth):
+    return notifications.list_notifications(100, unread)
+
+
+@app.post("/api/notifications/read")
+def notif_read(nid: int | None = None, p: Principal = Auth):
+    notifications.mark_read(nid)
+    return {"ok": True}
+
+
+@app.get("/api/weather")
+async def weather(place: str | None = None, p: Principal = Auth):
+    from backend.integrations import info
+    try:
+        return await asyncio.to_thread(info.weather, place)
+    except Exception as exc:
+        raise HTTPException(502, str(exc))
+
+
+@app.get("/api/news")
+async def news(tech: bool = False, p: Principal = Auth):
+    from backend.integrations import info
+    return await asyncio.to_thread(info.headlines, kv.get("tech_feeds" if tech else "news_feeds"), 8)
+
+
+@app.get("/api/market/watchlist")
+async def market_watchlist(p: Principal = Auth):
+    from backend.integrations import info
+    return await asyncio.to_thread(info.check_watchlist)
+
+
+# ------------------------------------------------------------------ memory
+class MemoryIn(BaseModel):
+    content: str | None = None
+    kind: str | None = None
+    tags: str | None = None
+    pinned: bool | None = None
+
+
+@app.get("/api/memory")
+def memory_list(q: str = "", kind: str | None = None, p: Principal = Auth):
+    return store.search(q, kind)
+
+
+@app.post("/api/memory")
+def memory_add(body: MemoryIn, p: Principal = Auth):
+    if not body.content:
+        raise HTTPException(400, "content required")
+    return store.add(body.content, body.kind or "fact", body.tags or "", p.client, bool(body.pinned))
+
+
+@app.patch("/api/memory/{mid}")
+def memory_update(mid: int, body: MemoryIn, p: Principal = Auth):
+    return store.update(mid, content=body.content, kind=body.kind, tags=body.tags, pinned=body.pinned)
+
+
+@app.delete("/api/memory/{mid}")
+def memory_delete(mid: int, p: Principal = Auth):
+    return {"deleted": store.delete(mid)}
+
+
+# ------------------------------------------------------------------ calls
+@app.get("/api/calls")
+def calls(p: Principal = Auth):
+    from backend.integrations.telephony import telephony
+    return {"configured": telephony.configured(), "two_way": bool(telephony.public_url()), "history": telephony.history()}
+
+
+class CallIn(BaseModel):
+    message: str
+    to: str | None = None
+
+
+@app.post("/api/calls")
+def call_create(body: CallIn, p: Principal = Auth):
+    args = {"message": body.message} | ({"to": body.to} if body.to else {})
+    return registry.execute("phone_call", args, p)
+
+
+def _twilio_check(request: Request, form: dict) -> None:
+    from backend.integrations.telephony import telephony
+    url = telephony.public_url() + request.url.path
+    if not telephony.verify(url, form, request.headers.get("X-Twilio-Signature", "")):
+        raise HTTPException(403, "Invalid Twilio signature")
+
+
+@app.post("/api/telephony/voice/{call_id}")
+async def twilio_voice(call_id: int, request: Request):
+    from backend.integrations.telephony import telephony
+    form = dict(await request.form())
+    _twilio_check(request, form)
+    return Response(telephony.twiml_greeting(call_id), media_type="application/xml")
+
+
+@app.post("/api/telephony/gather/{call_id}")
+async def twilio_gather(call_id: int, request: Request):
+    from backend.integrations.telephony import telephony
+    form = dict(await request.form())
+    _twilio_check(request, form)
+    xml = await asyncio.to_thread(telephony.handle_speech, call_id, str(form.get("SpeechResult", "")))
+    return Response(xml, media_type="application/xml")
+
+
+@app.post("/api/telephony/status/{call_id}")
+async def twilio_status(call_id: int, request: Request):
+    from backend.integrations.telephony import telephony
+    form = dict(await request.form())
+    _twilio_check(request, form)
+    telephony.status(call_id, str(form.get("CallStatus", "")))
+    return PlainTextResponse("ok")
+
+
+@app.get("/api/telephony/audio/{name}")
+def twilio_audio(name: str):
+    # Twilio fetches synthesized speech; names are unguessable content hashes
+    if not name.startswith("tts-") or "/" in name:
+        raise HTTPException(404)
+    path = settings.audio_dir / name
+    if not path.exists():
+        raise HTTPException(404)
+    return FileResponse(path, media_type="audio/mpeg")
+
+
+# ------------------------------------------------------------------ updates
+@app.get("/api/updates")
+async def updates_status(refresh: bool = False, p: Principal = Auth):
+    st = await asyncio.to_thread(updater.status, refresh) if refresh or not updater._last_status else updater._last_status
+    return {"status": st, "history": updater.history()}
+
+
+@app.get("/api/updates/dependencies")
+async def updates_deps(p: Principal = Auth):
+    return await asyncio.to_thread(updater.check_dependencies)
+
+
+@app.post("/api/updates/apply")
+def updates_apply(branch: str | None = None, p: Principal = Auth):
+    return registry.execute("apply_update", {"branch": branch} if branch else {}, p)
+
+
+@app.post("/api/updates/{uid}/rollback")
+def updates_rollback(uid: int, p: Principal = Depends(local_only)):
+    try:
+        return updater.rollback(uid)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/backups")
+def backups(p: Principal = Auth):
+    return [{"name": f.name, "size": f.stat().st_size, "created": f.stat().st_mtime}
+            for f in sorted(settings.backup_dir.glob("jarvis-*.db"), reverse=True)]
+
+
+@app.post("/api/backups")
+def backup_now(p: Principal = Auth):
+    return {"path": db.backup().name}
+
+
+# ------------------------------------------------------------------ settings & usage
+@app.get("/api/settings")
+def settings_get(p: Principal = Auth):
+    keys = {k: {"configured": v, "masked": mask(config.get(k)) if v else ""}
+            for k, v in secret_store.configured().items()}
+    return {"preferences": kv.all_settings(), "secrets": keys,
+            "server": {"host": settings.host, "port": settings.port, "public_url": settings.public_base_url,
+                       "data_dir": str(settings.data_dir), "version": VERSION}}
+
+
+class PrefsIn(BaseModel):
+    preferences: dict[str, Any]
+
+
+@app.put("/api/settings")
+def settings_put(body: PrefsIn, p: Principal = Auth):
+    for k, v in body.preferences.items():
+        if k not in kv.DEFAULTS and k not in ("summary_time", "public_url"):
+            raise HTTPException(400, f"Unknown setting '{k}'")
+        if k == "allowed_roots" and not p.is_local:
+            raise HTTPException(403, "allowed_roots can only be changed from the desktop")
+        kv.set(k, v)
+    if "location_name" in body.preferences and "latitude" not in body.preferences:
+        try:
+            from backend.integrations import info
+            g = info.geocode(body.preferences["location_name"])
+            kv.set("latitude", g["latitude"]); kv.set("longitude", g["longitude"])
+        except Exception:
+            pass
+    bus.publish("settings.changed", {})
+    return kv.all_settings()
+
+
+class SecretsIn(BaseModel):
+    secrets: dict[str, str]
+
+
+@app.put("/api/settings/secrets")
+def secrets_put(body: SecretsIn, p: Principal = Depends(local_only)):
+    for k, v in body.secrets.items():
+        if k not in config.SECRET_KEYS:
+            raise HTTPException(400, f"Unknown secret '{k}'")
+        secret_store.set(k, v.strip())
+    return {k: v for k, v in secret_store.configured().items()}
+
+
+@app.get("/api/usage")
+def usage(days: int = 30, p: Principal = Auth):
+    return engine.usage_summary(days)
+
+
+@app.get("/api/status")
+def status(p: Principal = Auth):
+    """Everything the dashboard needs in one call."""
+    from voice import fish_audio
+    from backend.integrations.telephony import telephony
+    return {
+        "version": VERSION, "uptime": time.time() - scheduler.started_at, "clients": bus.client_count,
+        "jobs": scheduler.job_status, "snapshot": monitor.snapshot(),
+        "pending_approvals": len(registry.pending()),
+        "unread_notifications": db.one("SELECT COUNT(*) AS n FROM notifications WHERE read=0")["n"],
+        "open_tasks": db.one("SELECT COUNT(*) AS n FROM tasks WHERE status='open'")["n"],
+        "integrations": {"openai": bool(config.get("openai_api_key")), "fish_audio": fish_audio.configured(),
+                         "telephony": telephony.configured(), "email": bool(config.get("imap_host"))},
+        "model": engine.model(),
+    }
+
+
+# ------------------------------------------------------------------ static web app
+if WEB_DIR.exists():
+    app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+
+    @app.get("/manifest.webmanifest")
+    def manifest():
+        return FileResponse(WEB_DIR / "manifest.webmanifest", media_type="application/manifest+json")
+
+    @app.get("/sw.js")
+    def service_worker():
+        return FileResponse(WEB_DIR / "sw.js", media_type="application/javascript")
+
+    @app.get("/{path:path}")
+    def spa(path: str):
+        if path.startswith("api/"):
+            raise HTTPException(404)
+        return FileResponse(WEB_DIR / "index.html")

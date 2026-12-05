@@ -1,0 +1,15 @@
+fastapi>=0.115
+uvicorn[standard]>=0.32
+pydantic>=2.9
+openai>=1.50
+httpx>=0.27
+psutil>=6.0
+python-multipart>=0.0.12
+PyJWT>=2.9
+argon2-cffi>=23.1
+cryptography>=43
+feedparser>=6.0
+icalendar>=6.0
+python-dotenv>=1.0
+pytest>=8.3
+msgpack>=1.0

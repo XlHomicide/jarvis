@@ -1,0 +1,219 @@
+"""SQLite persistence layer shared by every JARVIS component.
+
+* WAL journal mode so the desktop, the web UI and background jobs can read while
+  one writer commits.
+* A versioned migration list (``MIGRATIONS``); the updater runs ``migrate()``
+  after taking a backup, so schema changes are recoverable.
+* ``close()`` checkpoints the WAL so the database file is consistent on shutdown.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterable
+
+from core.config import settings
+
+MIGRATIONS: list[str] = [
+    # 1 — initial schema
+    """
+    CREATE TABLE users (
+        id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'owner', created_at REAL NOT NULL, last_login REAL
+    );
+    CREATE TABLE revoked_tokens (jti TEXT PRIMARY KEY, revoked_at REAL NOT NULL);
+    CREATE TABLE login_attempts (id INTEGER PRIMARY KEY, username TEXT, ip TEXT, ok INTEGER, ts REAL);
+
+    CREATE TABLE conversations (
+        id INTEGER PRIMARY KEY, title TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+        source TEXT, summary TEXT
+    );
+    CREATE TABLE messages (
+        id INTEGER PRIMARY KEY, conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        role TEXT NOT NULL, content TEXT, tool_calls TEXT, tool_call_id TEXT, name TEXT,
+        source TEXT, created_at REAL NOT NULL
+    );
+    CREATE INDEX idx_messages_conv ON messages(conversation_id, id);
+
+    CREATE TABLE memories (
+        id INTEGER PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'fact', content TEXT NOT NULL,
+        tags TEXT, pinned INTEGER NOT NULL DEFAULT 0, source TEXT,
+        created_at REAL NOT NULL, updated_at REAL NOT NULL
+    );
+
+    CREATE TABLE tasks (
+        id INTEGER PRIMARY KEY, title TEXT NOT NULL, notes TEXT, status TEXT NOT NULL DEFAULT 'open',
+        priority INTEGER NOT NULL DEFAULT 2, due_at REAL, created_at REAL NOT NULL, completed_at REAL, source TEXT
+    );
+    CREATE TABLE reminders (
+        id INTEGER PRIMARY KEY, text TEXT NOT NULL, remind_at REAL NOT NULL, delivered INTEGER NOT NULL DEFAULT 0,
+        repeat TEXT, channel TEXT DEFAULT 'notify', created_at REAL NOT NULL
+    );
+    CREATE TABLE notes (
+        id INTEGER PRIMARY KEY, title TEXT, body TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL
+    );
+    CREATE TABLE events (
+        id INTEGER PRIMARY KEY, title TEXT NOT NULL, start_at REAL NOT NULL, end_at REAL, location TEXT,
+        description TEXT, source TEXT DEFAULT 'local', external_id TEXT, UNIQUE(source, external_id)
+    );
+
+    CREATE TABLE notifications (
+        id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT, level TEXT NOT NULL DEFAULT 'info',
+        category TEXT, read INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL
+    );
+    CREATE TABLE operations (
+        id INTEGER PRIMARY KEY, actor TEXT, source TEXT, agent TEXT, action TEXT NOT NULL, params TEXT,
+        status TEXT NOT NULL, result TEXT, risk TEXT, created_at REAL NOT NULL
+    );
+    CREATE INDEX idx_operations_ts ON operations(created_at);
+    CREATE TABLE approvals (
+        id INTEGER PRIMARY KEY, action TEXT NOT NULL, agent TEXT, params TEXT, reason TEXT, risk TEXT,
+        status TEXT NOT NULL DEFAULT 'pending', requested_by TEXT, source TEXT, conversation_id INTEGER,
+        tool_call_id TEXT, result TEXT, created_at REAL NOT NULL, decided_at REAL, decided_by TEXT
+    );
+    CREATE TABLE agent_runs (
+        id INTEGER PRIMARY KEY, agent TEXT NOT NULL, tool TEXT NOT NULL, status TEXT NOT NULL,
+        duration_ms INTEGER, conversation_id INTEGER, created_at REAL NOT NULL
+    );
+
+    CREATE TABLE settings_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at REAL NOT NULL);
+    CREATE TABLE secrets (key TEXT PRIMARY KEY, value BLOB NOT NULL, updated_at REAL NOT NULL);
+
+    CREATE TABLE api_usage (
+        id INTEGER PRIMARY KEY, provider TEXT NOT NULL, model TEXT, prompt_tokens INTEGER, completion_tokens INTEGER,
+        purpose TEXT, created_at REAL NOT NULL
+    );
+    CREATE TABLE metrics (
+        ts REAL PRIMARY KEY, cpu REAL, mem REAL, disk REAL, net_sent INTEGER, net_recv INTEGER, load1 REAL
+    );
+    CREATE TABLE file_ops (
+        id INTEGER PRIMARY KEY, op TEXT NOT NULL, src TEXT, dst TEXT, recycle_path TEXT, size INTEGER,
+        undone INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL
+    );
+    CREATE TABLE calls (
+        id INTEGER PRIMARY KEY, sid TEXT, to_number TEXT, purpose TEXT, status TEXT, transcript TEXT,
+        created_at REAL NOT NULL, updated_at REAL
+    );
+    CREATE TABLE updates (
+        id INTEGER PRIMARY KEY, from_version TEXT, to_version TEXT, kind TEXT, status TEXT, log TEXT,
+        backup_path TEXT, created_at REAL NOT NULL
+    );
+    CREATE TABLE briefings (id INTEGER PRIMARY KEY, content TEXT NOT NULL, data TEXT, created_at REAL NOT NULL);
+    CREATE TABLE watchlist (
+        id INTEGER PRIMARY KEY, symbol TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'stock',
+        alert_above REAL, alert_below REAL, last_price REAL, last_checked REAL
+    );
+    CREATE TABLE diagnostics_runs (id INTEGER PRIMARY KEY, results TEXT NOT NULL, created_at REAL NOT NULL);
+    """,
+]
+
+
+class Database:
+    def __init__(self, path: Path):
+        self.path = path
+        self._local = threading.local()
+        self._write_lock = threading.RLock()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=30000")
+        return conn
+
+    @property
+    def conn(self) -> sqlite3.Connection:
+        c = getattr(self._local, "conn", None)
+        if c is None:
+            c = self._connect()
+            self._local.conn = c
+        return c
+
+    @contextmanager
+    def tx(self):
+        with self._write_lock:
+            c = self.conn
+            try:
+                c.execute("BEGIN IMMEDIATE")
+                yield c
+                c.execute("COMMIT")
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+
+    def execute(self, sql: str, params: Iterable[Any] = ()) -> int:
+        with self.tx() as c:
+            cur = c.execute(sql, tuple(params))
+            return cur.lastrowid if cur.lastrowid else cur.rowcount
+
+    def query(self, sql: str, params: Iterable[Any] = ()) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(sql, tuple(params)).fetchall()]
+
+    def one(self, sql: str, params: Iterable[Any] = ()) -> dict | None:
+        r = self.conn.execute(sql, tuple(params)).fetchone()
+        return dict(r) if r else None
+
+    def insert(self, table: str, **values: Any) -> int:
+        cols = ", ".join(values)
+        qs = ", ".join("?" for _ in values)
+        vals = [json.dumps(v) if isinstance(v, (dict, list)) else v for v in values.values()]
+        return self.execute(f"INSERT INTO {table} ({cols}) VALUES ({qs})", vals)
+
+    def update(self, table: str, row_id: int, **values: Any) -> int:
+        sets = ", ".join(f"{k}=?" for k in values)
+        vals = [json.dumps(v) if isinstance(v, (dict, list)) else v for v in values.values()]
+        return self.execute(f"UPDATE {table} SET {sets} WHERE id=?", [*vals, row_id])
+
+    # ---- schema -------------------------------------------------------------
+    def schema_version(self) -> int:
+        return self.conn.execute("PRAGMA user_version").fetchone()[0]
+
+    def migrate(self) -> int:
+        current = self.schema_version()
+        for idx, script in enumerate(MIGRATIONS[current:], start=current + 1):
+            with self._write_lock:
+                self.conn.executescript(f"BEGIN; {script}; PRAGMA user_version={idx}; COMMIT;")
+        return self.schema_version()
+
+    def integrity_ok(self) -> bool:
+        return self.conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+    def backup(self, dest_dir: Path | None = None) -> Path:
+        dest_dir = dest_dir or settings.backup_dir
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"jarvis-{time.strftime('%Y%m%d-%H%M%S')}.db"
+        target = sqlite3.connect(dest)
+        with self._write_lock:
+            self.conn.backup(target)
+        target.close()
+        return dest
+
+    def restore(self, backup_file: Path) -> None:
+        self.close()
+        shutil.copy2(backup_file, self.path)
+        for ext in ("-wal", "-shm"):
+            Path(str(self.path) + ext).unlink(missing_ok=True)
+
+    def close(self) -> None:
+        c = getattr(self._local, "conn", None)
+        if c is not None:
+            try:
+                c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                c.close()
+                self._local.conn = None
+
+
+db = Database(settings.db_path)
+
+
+def now() -> float:
+    return time.time()

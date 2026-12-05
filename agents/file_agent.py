@@ -1,0 +1,115 @@
+"""FILE AGENT – file operations, organisation, duplicates, storage analysis."""
+from __future__ import annotations
+
+from core.computer_control import files
+from core.orchestration.registry import registry
+
+F = "files"
+STR = {"type": "string"}
+
+
+def _p(required=(), **props):
+    return {"type": "object", "properties": props, "required": list(required)}
+
+
+@registry.tool(F, "list_directory", "List a directory's contents.", _p(path=STR, show_hidden={"type": "boolean"}))
+def list_directory(a):
+    return files.list_dir(a.get("path", "~"), bool(a.get("show_hidden")))
+
+
+@registry.tool(F, "create_folder", "Create a folder (parents included).", _p(["path"], path=STR), risk="moderate")
+def create_folder(a):
+    return files.create_folder(a["path"])
+
+
+@registry.tool(F, "copy_file", "Copy a file or folder.", _p(["src", "dst"], src=STR, dst=STR), risk="moderate")
+def copy_file(a):
+    return files.copy(a["src"], a["dst"])
+
+
+@registry.tool(F, "move_file", "Move a file or folder (undoable).", _p(["src", "dst"], src=STR, dst=STR), risk="moderate")
+def move_file(a):
+    return files.move(a["src"], a["dst"])
+
+
+@registry.tool(F, "rename_file", "Rename a file or folder (undoable).", _p(["path", "new_name"], path=STR, new_name=STR),
+               risk="moderate")
+def rename_file(a):
+    return files.rename(a["path"], a["new_name"])
+
+
+@registry.tool(F, "recycle_file", "Delete a file/folder reversibly by moving it to the JARVIS recycle bin.",
+               _p(["path"], path=STR), risk="moderate")
+def recycle_file(a):
+    return files.recycle(a["path"])
+
+
+@registry.tool(F, "delete_permanently", "Permanently delete a file or folder (cannot be undone).",
+               _p(["path"], path=STR), risk="dangerous")
+def delete_permanently(a):
+    return files.delete_permanently(a["path"])
+
+
+@registry.tool(F, "undo_file_operation", "Undo a previous file operation by its id (from file history).",
+               _p(["op_id"], op_id={"type": "integer"}), risk="moderate")
+def undo_file_operation(a):
+    return files.undo(int(a["op_id"]))
+
+
+@registry.tool(F, "file_history", "Recent file operations (with ids for undo).", _p(limit={"type": "integer"}))
+def file_history(a):
+    return files.history(int(a.get("limit") or 30))
+
+
+@registry.tool(F, "search_files", "Find files/folders whose name contains the query.",
+               _p(["query"], query=STR, root=STR, limit={"type": "integer"}))
+def search_files(a):
+    return files.search(a["query"], a.get("root", "~"), int(a.get("limit") or 50))
+
+
+@registry.tool(F, "read_document", "Read a text, code, PDF, DOCX or ODT document.", _p(["path"], path=STR))
+def read_document(a):
+    return files.read_document(a["path"])
+
+
+@registry.tool(F, "storage_overview", "Disk usage for each mounted filesystem.")
+def storage_overview(a):
+    return files.storage_overview()
+
+
+@registry.tool(F, "analyse_folder_sizes", "Sizes of the items inside a folder, largest first.", _p(path=STR))
+def analyse_folder_sizes(a):
+    return files.analyse(a.get("path", "~"))
+
+
+@registry.tool(F, "find_large_files", "Find large files.", _p(root=STR, min_mb={"type": "integer"}))
+def find_large_files(a):
+    return files.large_files(a.get("root", "~"), int(a.get("min_mb") or 200))
+
+
+@registry.tool(F, "find_duplicates", "Find duplicate files by SHA-256 hash.", _p(root=STR))
+def find_duplicates(a):
+    return files.duplicates(a.get("root", "~/Downloads"))
+
+
+@registry.tool(F, "find_temp_files", "Find temporary files and cache folders.", _p(root=STR))
+def find_temp_files(a):
+    return files.temp_files(a.get("root", "~"))
+
+
+@registry.tool(F, "organise_preview", "Preview organising a folder's loose files into category subfolders.",
+               _p(path=STR))
+def organise_preview(a):
+    return files.organise_plan(a.get("path", "~/Downloads"))
+
+
+@registry.tool(F, "organise_folder",
+               "Organise a folder (e.g. Downloads, Desktop) by moving files into Images/Documents/Archives/... "
+               "subfolders. Every move is undoable.", _p(path=STR), risk="moderate")
+def organise_folder(a):
+    return files.organise_apply(a.get("path", "~/Downloads"))
+
+
+@registry.tool(F, "cleanup_recommendations", "Analyse storage and recommend safe cleanups (duplicates, temp, old downloads).")
+def cleanup_recommendations(a):
+    return files.cleanup_recommendations()
