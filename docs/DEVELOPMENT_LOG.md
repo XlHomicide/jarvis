@@ -47,6 +47,8 @@ verify, never repeat a failed command unchanged).
   `Cache-Control: no-cache` for the shell, `no-store` for the API.
 * **Security gap found while documenting**: `run_command` with `sudo` was approvable from a remote client →
   privilege escalation and sensitive or external extension installs are now desktop-approval-only (tests added).
+* **Final E2E 6 failed**: a generated agent declared a tool schema with `oneOf` at the top level; OpenAI rejected the whole
+  tool list. The validator now enforces OpenAI's schema rules (API stage), and the factory prompt states them. Re-run passed.
 * Service renamed `jarvis-core.service` so it cannot collide with the older project's `jarvis-upgrade-discovery`
   units (left untouched).
 

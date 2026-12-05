@@ -18,7 +18,7 @@
 - Evolution Centre UI (11 tabs), `/api/evolution/*`, evolution agent (34 tools), scheduled maintenance.
 - Electron desktop app (tray, shortcuts, notifications, mic), PWA (manifest, service worker, icons).
 - `jarvis-core.service`, `install.sh`, `start.sh`, `stop.sh`, `update.sh`, `diagnostics.sh`, `jarvisctl`, menu launcher.
-- Test suite (56 tests) and live E2E suites; documentation.
+- Test suite (57 tests) and live E2E suites; documentation.
 ### Security
 - Privilege escalation, software installs, external or sensitive extension installs and protected-path deployments are
   approvable only at the computer.
