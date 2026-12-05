@@ -19,6 +19,8 @@ clone, data = work / "JARVIS", work / "data"
 subprocess.run(["git", "clone", "-q", str(SRC), str(clone)], check=True)
 subprocess.run(["git", "checkout", "-q", subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=SRC, capture_output=True, text=True).stdout.strip()], cwd=clone, check=True)
 (clone / ".venv").symlink_to(SRC / ".venv")
+with open(clone / ".git/info/exclude", "a") as fh:
+    fh.write("\n.venv\n")
 ENV = {**os.environ, "JARVIS_DATA_DIR": str(data), "JARVIS_CONFIG_DIR": str(work / "config"), "JARVIS_RESTART_CMD": "true",
        "PYTHONPATH": str(clone), "OPENAI_API_KEY": "", "FISH_AUDIO_API_KEY": ""}
 PY = str(SRC / ".venv/bin/python")

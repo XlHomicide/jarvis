@@ -16,8 +16,8 @@ logs/
 *.log
 
 # environments & builds
-.venv/
-venv/
+.venv
+venv
 __pycache__/
 *.pyc
 .pytest_cache/
