@@ -14,7 +14,10 @@ import tempfile
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2]
-work = Path(tempfile.mkdtemp(prefix="jarvis-deploy-e2e-"))
+# not under /tmp: the sandbox mounts a private tmpfs over /tmp, which would hide the clone's interpreter
+_base = Path.home() / ".local/share/jarvis-core/e2e-work"
+_base.mkdir(parents=True, exist_ok=True)
+work = Path(tempfile.mkdtemp(prefix="deploy-", dir=_base))
 clone, data = work / "JARVIS", work / "data"
 subprocess.run(["git", "clone", "-q", str(SRC), str(clone)], check=True)
 subprocess.run(["git", "checkout", "-q", subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=SRC, capture_output=True, text=True).stdout.strip()], cwd=clone, check=True)
