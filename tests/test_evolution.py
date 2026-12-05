@@ -189,3 +189,15 @@ def test_evidence_is_measured():
     assert isinstance(ev["measured"]["memory_retrieval_ms"], float)
     assert "not measured" in ev["measured"]["voice_latency"]
     assert ev["static_analysis"]["files"] > 10
+
+
+def test_retry_guidance_detects_repeated_failure():
+    from evolution.development import failure_signature, retry_guidance
+    f = "....F\n>       assert f(1) == '1s'\nE       AssertionError: assert '1.0s' == '1s'\nFAILED tests/x.py::t\n"
+    assert "AssertionError" in failure_signature(f)
+    assert retry_guidance([f]) == ("", False)
+    guidance, escalate = retry_guidance([f, f])
+    assert escalate and "EXACTLY THE SAME" in guidance
+    other = f.replace("1.0s", "2.0s")
+    assert retry_guidance([f, other]) == ("", False)
+    assert retry_guidance([f, other, f])[1] is True   # third attempt escalates anyway

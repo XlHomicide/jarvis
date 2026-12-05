@@ -32,14 +32,35 @@ MAX_ATTEMPTS = 4
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", "dist", ".jarvis-test-data"}
 
 
-def dev_model() -> str:
+def dev_model(escalate: bool = False) -> str:
+    """Code model; ``escalate`` switches to a stronger reasoning model after repeated identical failures."""
     from backend.services import kv
+    if escalate:
+        return kv.get("openai_dev_model_escalation", "gpt-5") or "gpt-5"
     return kv.get("openai_dev_model", "gpt-4.1") or "gpt-4.1"
 
 
-def ai_json(prompt: str, system: str, purpose: str, max_tokens: int = 16000) -> dict:
+def failure_signature(text: str) -> str:
+    """The essential assertion/error lines of a test failure (used to detect a repeated identical failure)."""
+    lines = [l.strip() for l in text.splitlines() if l.startswith(("E ", ">")) or l.startswith("FAILED ")]
+    return "\n".join(lines)[:2000]
+
+
+def retry_guidance(failures: list[str]) -> tuple[str, bool]:
+    """Extra instructions + whether to escalate the model, based on the failure history."""
+    if len(failures) < 2:
+        return "", False
+    same = failure_signature(failures[-1]) and failure_signature(failures[-1]) == failure_signature(failures[-2])
+    if not same:
+        return "", len(failures) >= 3
+    return ("\nIMPORTANT: your last fix produced EXACTLY THE SAME failure:\n" + failure_signature(failures[-1]) +
+            "\nYour change did not affect the failing behaviour. Re-read the failing assertion literally, compute the expected "
+            "value by hand, and change either the implementation or that expected value so they agree.\n"), True
+
+
+def ai_json(prompt: str, system: str, purpose: str, max_tokens: int = 16000, escalate: bool = False) -> dict:
     from core.intelligence.engine import client, record_usage
-    model = dev_model()
+    model = dev_model(escalate)
     c = client()
     resp = c.chat.completions.create(model=model, response_format={"type": "json_object"}, max_completion_tokens=max_tokens,
                                      messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}])
@@ -217,8 +238,10 @@ def prepare_core_change(goal: str, files: list[str] | None = None, kind: str = "
                           + "\n\nFix with minimal changes: decide for each failure whether the code or the test expectation is wrong "
                             "(reason step by step), correct it, keep what passed. Return ALL changed files again.")
                          if failures and last_changes else (f"Previous attempt failed:\n{failures[-1]}" if failures else "")))
-            log_task(tid, f"Attempt {attempt}: generating code with OpenAI")
-            out = ai_json(prompt, CODE_SYSTEM, "dev-code")
+            guidance, escalate = retry_guidance(failures)
+            log_task(tid, f"Attempt {attempt}: generating code with OpenAI ({dev_model(escalate)})"
+                          + (" – repeated identical failure, escalating" if guidance else ""))
+            out = ai_json(prompt + guidance, CODE_SYSTEM, "dev-code", 32000 if escalate else 16000, escalate=escalate)
             changes = (out.get("files") or []) + (out.get("tests") or [])
             if not changes:
                 failures.append("Model returned no file changes.")

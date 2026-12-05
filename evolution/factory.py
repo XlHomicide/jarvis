@@ -16,7 +16,7 @@ from core.config import ROOT_DIR, VERSION
 from core.orchestration.registry import registry
 from database.db import db, now
 from evolution import autonomy, history, testing
-from evolution.development import WORKSPACES, _task, ai_json, fingerprint, get_task, log_task
+from evolution.development import WORKSPACES, _task, ai_json, dev_model, fingerprint, get_task, log_task, retry_guidance
 
 SDK_DOC = (ROOT_DIR / "evolution" / "sdk" / "jarvis_ext.py").read_text()
 EXAMPLE = ROOT_DIR / "extensions" / "library" / "system-uptime"
@@ -91,8 +91,9 @@ def build_extension(request: str, category: str | None = None, spec: dict | None
                         "(reason it through step by step), correct that side, keep everything that passed. Return ALL files.")
                      if failures and last_files else
                      ("\nPrevious attempt failed:\n" + failures[-1] if failures else "")))
-        log_task(tid, f"Attempt {attempt}: generating extension with OpenAI")
-        out = ai_json(prompt, EXT_SYSTEM, f"factory-{kind}")
+        guidance, escalate = retry_guidance(failures)
+        log_task(tid, f"Attempt {attempt}: generating extension with OpenAI ({dev_model(escalate)})")
+        out = ai_json(prompt + guidance, EXT_SYSTEM, f"factory-{kind}", 32000 if escalate else 16000, escalate=escalate)
         files = out.get("files") or []
         fp = fingerprint(files) if files else ""
         if not files or fp in tried:
