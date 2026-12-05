@@ -41,6 +41,8 @@ Hard rules (validator enforces them; violations fail validation):
 - Tools receive one dict argument and return JSON-serialisable data. Handle errors gracefully with clear messages.
 - Tests: from jarvis_ext import TestAPI; import main; api = TestAPI(permissions=[...], responses={{...}}); main.register(api); api.invoke("tool", {{...}}).
   Cover success and failure paths. At least 3 tests.
+  Test expectations must be trivially verifiable: use short inputs whose expected values are obvious
+  (e.g. "one two three" -> 3 words) instead of hand-counted long strings. Never guess counts.
 
 The SDK source (authoritative API):
 ```python
@@ -75,14 +77,20 @@ def build_extension(request: str, category: str | None = None, spec: dict | None
     folder.mkdir(parents=True)
     log_task(tid, f"Extension workspace: {folder}", "developing", workspace=str(folder))
     existing_tools = ", ".join(sorted(registry.tools))
-    failures, tried = [], set()
-    for attempt in range(1, 4):
+    failures, tried, last_files = [], set(), []
+    for attempt in range(1, 5):
         db.update("dev_tasks", tid, attempts=attempt)
         prompt = (f"Request: {request}\n" + (f"Category: {category}\n" if category else "")
                   + (f"Agent specification (implement exactly):\n{json.dumps(spec, indent=2)}\n" if spec else "")
                   + f"Existing JARVIS tool names (do not reuse these names for new tools; agents may list them in api.agent(tools=[...]) to use them): {existing_tools}\n\n"
                   + f"Reference extension:\n{_example_text()}\n"
-                  + ("\nPrevious attempt FAILED validation. Fix these problems with a different implementation:\n" + "\n---\n".join(failures[-2:]) if failures else ""))
+                  + (("\nYour previous attempt FAILED validation. Previous files:\n"
+                      + "\n".join(f"=== {f['path']} ===\n{f['content']}" for f in last_files)
+                      + "\n\nFailures:\n" + failures[-1]
+                      + "\n\nFix it with minimal changes: for each failure decide whether the CODE or the TEST EXPECTATION is wrong "
+                        "(reason it through step by step), correct that side, keep everything that passed. Return ALL files.")
+                     if failures and last_files else
+                     ("\nPrevious attempt failed:\n" + failures[-1] if failures else "")))
         log_task(tid, f"Attempt {attempt}: generating extension with OpenAI")
         out = ai_json(prompt, EXT_SYSTEM, f"factory-{kind}")
         files = out.get("files") or []
@@ -91,6 +99,7 @@ def build_extension(request: str, category: str | None = None, spec: dict | None
             failures.append("No files returned" if not files else "Identical to a failed attempt – produce a different implementation")
             continue
         tried.add(fp)
+        last_files = files
         for p in folder.iterdir():
             shutil.rmtree(p) if p.is_dir() else p.unlink()
         try:
@@ -125,7 +134,7 @@ def build_extension(request: str, category: str | None = None, spec: dict | None
         history.record("failed_change", f"Extension attempt {attempt} (task #{tid}) failed validation",
                        {"fingerprint": fp, "failed": result["failed"]}, ref=f"task:{tid}", outcome="failed")
         log_task(tid, f"Attempt {attempt} failed: {'; '.join(result['failed'])[:300]}")
-    res = {"ok": False, "task_id": tid, "error": "Could not produce a passing extension in 3 attempts", "failures": failures}
+    res = {"ok": False, "task_id": tid, "error": "Could not produce a passing extension in 4 attempts", "failures": failures}
     log_task(tid, res["error"], "failed", result=json.dumps(res, default=str))
     return res
 

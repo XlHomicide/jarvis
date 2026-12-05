@@ -28,7 +28,7 @@ from evolution import autonomy, history, testing
 
 WORKSPACES = settings.data_dir / "workspaces"
 WORKSPACES.mkdir(parents=True, exist_ok=True)
-MAX_ATTEMPTS = 3
+MAX_ATTEMPTS = 4
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", "dist", ".jarvis-test-data"}
 
 
@@ -185,7 +185,7 @@ CODE_SYSTEM = """You are the senior software engineer inside JARVIS, a Python 3.
 You modify JARVIS's own code. Rules:
 - Return ONLY JSON: {"summary": str, "files": [{"path": "relative/path.py", "content": "COMPLETE new file content"}], "tests": [{"path": "tests/test_x.py", "content": "..."}], "notes": str}
 - Always return complete file contents (never diffs or ellipses). Keep unrelated code unchanged.
-- Add or update pytest tests under tests/ that prove the change. Tests must run offline (env JARVIS_OFFLINE_TESTS=1): no network, no OpenAI calls, no real sound/display.
+- Add or update pytest tests under tests/ that prove the change. Use expectations that are trivially verifiable (short inputs, obvious outputs). Tests must run offline (env JARVIS_OFFLINE_TESTS=1): no network, no OpenAI calls, no real sound/display.
 - Never weaken security: do not modify security/, updater/, the permission/approval system, authentication or sandbox unless explicitly asked, and never add code that disables safeguards.
 - Prefer small, safe, well-scoped changes. Follow existing style and patterns."""
 
@@ -206,11 +206,17 @@ def prepare_core_change(goal: str, files: list[str] | None = None, kind: str = "
         log_task(tid, f"Workspace {tree} on branch {branch}; context files: {files}", "developing", branch=branch, workspace=str(tree))
         sources = "\n\n".join(f"=== {f} ===\n{(ROOT_DIR / f).read_text()[:40000]}" for f in files)
         failures: list[str] = []
+        last_changes: list[dict] = []
         tried = set(history.failed_approaches(error_ref or f"task:{tid}"))
         for attempt in range(1, MAX_ATTEMPTS + 1):
             db.update("dev_tasks", tid, attempts=attempt)
             prompt = (f"Goal: {goal}\n{extra_context}\n\nCurrent files:\n{sources}\n\n"
-                      + (f"Previous attempts FAILED validation – take a different approach:\n" + "\n---\n".join(failures[-2:]) if failures else ""))
+                      + (("Your previous attempt FAILED validation. Your previous changes:\n"
+                          + "\n".join(f"=== {c['path']} ===\n{c['content'][:30000]}" for c in last_changes)
+                          + "\n\nFailures:\n" + failures[-1]
+                          + "\n\nFix with minimal changes: decide for each failure whether the code or the test expectation is wrong "
+                            "(reason step by step), correct it, keep what passed. Return ALL changed files again.")
+                         if failures and last_changes else (f"Previous attempt failed:\n{failures[-1]}" if failures else "")))
             log_task(tid, f"Attempt {attempt}: generating code with OpenAI")
             out = ai_json(prompt, CODE_SYSTEM, "dev-code")
             changes = (out.get("files") or []) + (out.get("tests") or [])
@@ -222,6 +228,7 @@ def prepare_core_change(goal: str, files: list[str] | None = None, kind: str = "
                 failures.append("Generated an identical change to a previously failed attempt; must differ.")
                 log_task(tid, "Identical to a failed attempt – rejected without testing")
                 continue
+            last_changes = changes
             git("checkout", "--", ".", cwd=tree)
             git("clean", "-fdq", cwd=tree)
             changed = apply_files(tree, changes)
