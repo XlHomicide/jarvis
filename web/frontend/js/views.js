@@ -1,0 +1,566 @@
+// All JARVIS views. Each view receives a root element and may return a cleanup fn.
+import { api, bus, del, get, isDesktop, patch, post, put } from "./api.js";
+import { $, ago, bar, bytes, card, duration, empty, fmtClock, fmtTime, form, h, modal, pill, sparkline, toast } from "./ui.js";
+import { voice } from "./voice.js";
+import { evolution } from "./evolution.js";
+
+const head = (title, sub, ...actions) => h("div", { class: "view-head" }, h("div", {}, h("h1", {}, title), sub ? h("div", { class: "sub" }, sub) : null),
+  h("div", { class: "actions" }, ...actions));
+// replaceChildren() renders null/false as text – filter them out first
+const set = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
+const btn = (label, onclick, cls = "") => h("button", { class: `btn ${cls}`, onclick }, label);
+async function run(fn, okMsg) {
+  try { const r = await fn(); if (okMsg) toast({ title: okMsg }); return r; }
+  catch (e) { toast({ title: "Error", body: e.message, level: "error" }); throw e; }
+}
+async function tool(name, args = {}) {
+  const r = await post("/api/tools/execute", { tool: name, args });
+  if (r.pending_approval) toast({ title: "Approval requested", body: r.message, level: "warning" });
+  else if (!r.ok) toast({ title: "Failed", body: r.error, level: "error" });
+  return r;
+}
+
+// =================================================================== DASHBOARD
+async function dashboard(root) {
+  const s = await get("/api/status");
+  const snap = s.snapshot;
+  const cpuC = h("canvas", { class: "spark" }), memC = h("canvas", { class: "spark" });
+  const vals = { cpu: h("div", { class: "stat" }), mem: h("div", { class: "stat" }), disk: h("div", { class: "stat" }), net: h("div", { class: "stat" }) };
+  const bars = { cpu: h("div"), mem: h("div"), disk: h("div") };
+  const hist = await get("/api/system/history?hours=1");
+  const series = { cpu: hist.map((r) => r.cpu), mem: hist.map((r) => r.mem) };
+  let lastNet = null;
+  const paint = (m) => {
+    vals.set(cpu, `${m.cpu.toFixed(0)}`, h("small", {}, `% · load ${m.load[0]}`));
+    vals.set(mem, `${m.mem.percent.toFixed(0)}`, h("small", {}, `% · ${bytes(m.mem.available)} free`));
+    vals.set(disk, `${m.disk.percent.toFixed(0)}`, h("small", {}, `% · ${bytes(m.disk.free)} free`));
+    if (lastNet) { const dt = Math.max(1, m.ts - lastNet.ts);
+      vals.set(net, bytes((m.net.recv - lastNet.recv) / dt), h("small", {}, `/s ↓  ${bytes((m.net.sent - lastNet.sent) / dt)}/s ↑`)); }
+    lastNet = { ...m.net, ts: m.ts };
+    bars.set(cpu, bar(m.cpu)); bars.set(mem, bar(m.mem.percent)); bars.set(disk, bar(m.disk.percent));
+    series.cpu.push(m.cpu); series.mem.push(m.mem.percent);
+    series.cpu = series.cpu.slice(-240); series.mem = series.mem.slice(-240);
+    sparkline(cpuC, series.cpu); sparkline(memC, series.mem, 100, "#2fe39b");
+  };
+  const integ = Object.entries(s.integrations).map(([k, v]) => h("div", { class: "row" }, h("span", { class: `dot ${v ? "ok" : ""}` }), k.replace("_", " "),
+    h("span", { class: "muted", style: { marginLeft: "auto" } }, v ? "connected" : "not configured")));
+  const [tasks, events, approvals, notes] = await Promise.all([get("/api/tasks"), get("/api/events?days=2"), get("/api/approvals"), get("/api/notifications")]);
+  const quick = h("div", { class: "row wrap" },
+    btn("☀ Briefing", async () => { await run(() => post("/api/briefing/run?speak=true"), "Briefing delivered"); location.hash = "#/briefing"; }),
+    btn("✚ Diagnostics", () => location.hash = "#/diagnostics"),
+    btn("🎙 Talk", () => { location.hash = "#/chat"; setTimeout(() => bus.emit("voice.toggle"), 300); }),
+    btn("▤ Organise Downloads", async () => { const r = await tool("organise_folder", { path: "~/Downloads" }); if (r.ok) toast({ title: "Downloads organised", body: `${r.result.moved} files moved (undoable)` }); }),
+    btn("⌁ Screenshot", async () => { const r = await tool("take_screenshot"); if (r.ok) toast({ title: "Screenshot saved", body: r.result.path }); }));
+  root.append(
+    head("Dashboard", `${snap.hostname} · up ${duration(snap.uptime)} · JARVIS v${s.version} · ${s.model}`),
+    h("div", { class: "grid g4" },
+      card("CPU", h("div", { class: "col" }, vals.cpu, bars.cpu, cpuC)),
+      card("Memory", h("div", { class: "col" }, vals.mem, bars.mem, memC)),
+      card("Storage", h("div", { class: "col" }, vals.disk, bars.disk)),
+      card("Network", h("div", { class: "col" }, vals.net, h("div", { class: "muted" }, `${snap.processes} processes`)))),
+    h("div", { class: "grid g3", style: { marginTop: "16px" } },
+      card("Quick actions", quick),
+      card("Approvals", approvals.length ? h("div", { class: "list" }, approvals.slice(0, 4).map((a) => h("div", { class: "item" },
+        pill(a.risk, a.risk), h("div", { class: "grow title" }, `${a.action}`), h("a", { href: "#/approvals", class: "btn sm" }, "Review")))) : empty("Nothing waiting"),
+        approvals.length ? h("span", { class: "badge warn" }, approvals.length) : null),
+      card("Integrations", h("div", { class: "col" }, integ))),
+    h("div", { class: "grid g3", style: { marginTop: "16px" } },
+      card("Open tasks", tasks.length ? h("div", { class: "list" }, tasks.slice(0, 6).map((t) => h("div", { class: "item" }, h("div", { class: "grow title" }, t.title),
+        t.due_at ? h("span", { class: "muted" }, fmtTime(t.due_at)) : null))) : empty("No open tasks"), h("a", { href: "#/tasks" }, "All")),
+      card("Today & tomorrow", events.length ? h("div", { class: "list" }, events.map((e) => h("div", { class: "item" }, h("span", { class: "mono" }, fmtClock(e.start_at)),
+        h("div", { class: "grow title" }, e.title)))) : empty("No events")),
+      card("Recent notifications", notes.length ? h("div", { class: "list" }, notes.slice(0, 6).map((n) => h("div", { class: "item" }, h("span", { class: `dot ${n.level === "info" ? "" : "warn"}` }),
+        h("div", { class: "grow title" }, n.title), h("span", { class: "muted" }, ago(n.created_at))))) : empty("All quiet"))));
+  paint(snap);
+  return bus.on("metrics", paint);
+}
+
+// =================================================================== CHAT (+ voice)
+async function chat(root) {
+  let cid = Number(sessionStorage.getItem("jarvis_cid")) || null;
+  const convs = await get("/api/conversations");
+  if (!cid || !convs.find((c) => c.id === cid)) cid = convs[0]?.id || null;
+  const list = h("div", { class: "list" });
+  const msgs = h("div", { class: "messages" });
+  const input = h("textarea", { class: "input", placeholder: "Message JARVIS…  (Enter to send, Shift+Enter for newline)", rows: 1 });
+  const thinking = h("div", { class: "msg tool", hidden: true }, "JARVIS is thinking…");
+  const level = h("i"); const status = h("span", {}, "Voice idle");
+  const speakToggle = h("input", { type: "checkbox", checked: localStorage.getItem("jarvis_speak") !== "0" });
+  const wakeToggle = h("input", { type: "checkbox" });
+  const mic = h("button", { class: "mic", title: "Push to talk" }, "🎙");
+
+  const renderList = (items) => set(list, ...items.map((c) => h("div", { class: `item ${c.id === cid ? "active" : ""}`, onclick: () => { cid = c.id; sessionStorage.setItem("jarvis_cid", cid); load(); renderList(items); } },
+    h("div", { class: "grow" }, h("div", { class: "title" }, c.title || "Conversation"), h("div", { class: "muted", style: { fontSize: "11px" } }, `${c.source || ""} · ${ago(c.updated_at)}`)),
+    h("button", { class: "btn sm icon", title: "Delete", onclick: async (e) => { e.stopPropagation(); if (await modal("Delete conversation?", h("div", {}, c.title), [{ label: "Delete", class: "danger" }])) { await del(`/api/conversations/${c.id}`); if (cid === c.id) cid = null; const fresh = await get("/api/conversations"); renderList(fresh); load(); } } }, "✕"))));
+  const addMsg = (m) => {
+    const el = h("div", { class: `msg ${m.role}` }, m.content, h("span", { class: "meta" }, `${m.role === "user" ? (m.source || "you") : "JARVIS"} · ${fmtClock(m.created_at)}`));
+    if (m.role === "assistant") el.append(h("button", { class: "say", title: "Speak", onclick: () => voice.say(m.content) }, "🔊"));
+    msgs.insertBefore(el, thinking); msgs.scrollTop = msgs.scrollHeight;
+  };
+  async function load() {
+    set(msgs, thinking);
+    if (!cid) { msgs.prepend(h("div", { class: "empty" }, "Good day. How can I help?")); return; }
+    (await get(`/api/conversations/${cid}/messages`)).forEach(addMsg);
+  }
+  async function send(text, viaVoice = false) {
+    text = text.trim(); if (!text) return;
+    input.value = "";
+    if (!cid) { cid = (await post("/api/conversations")).id; sessionStorage.setItem("jarvis_cid", cid); }
+    thinking.hidden = false; msgs.scrollTop = msgs.scrollHeight;
+    try {
+      const r = await post("/api/chat", { message: text, conversation_id: cid, voice: viaVoice });
+      if ((viaVoice || speakToggle.checked) && r.reply) await voice.say(r.reply);
+      renderList(await get("/api/conversations"));
+    } catch (e) { toast({ title: "Chat error", body: e.message, level: "error" }); }
+    finally { thinking.hidden = true; }
+  }
+  voice.onTranscript = (text) => send(text, true);
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(input.value); } });
+  input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(160, input.scrollHeight) + "px"; });
+  speakToggle.addEventListener("change", () => localStorage.setItem("jarvis_speak", speakToggle.checked ? "1" : "0"));
+  const toggleMic = async () => {
+    try {
+      if (voice.mode === "push") { voice.close(); return; }
+      wakeToggle.checked = false; await voice.start("push");
+    } catch (e) { toast({ title: "Microphone", body: e.message, level: "error" }); }
+  };
+  mic.addEventListener("click", toggleMic);
+  wakeToggle.addEventListener("change", async () => {
+    try { if (wakeToggle.checked) { voice.close(); await voice.start("wake"); } else voice.close(); }
+    catch (e) { wakeToggle.checked = false; toast({ title: "Microphone", body: e.message, level: "error" }); }
+  });
+  const offs = [
+    bus.on("chat.message", (m) => { if (m.conversation_id === cid) addMsg(m); else get("/api/conversations").then(renderList); }),
+    bus.on("chat.thinking", (d) => { if (d.conversation_id === cid) thinking.hidden = d.state !== "start"; }),
+    bus.on("chat.tool", (d) => { if (d.conversation_id === cid) thinking.textContent = `JARVIS → ${d.tool.replaceAll("_", " ")}…`; }),
+    bus.on("voice.level", (l) => level.style.width = `${Math.min(100, l * 800)}%`),
+    bus.on("voice.state", (st) => { status.textContent = { idle: "Voice idle", listening: "Listening…", wake: `Say "Jarvis…"`, thinking: "Processing…", speaking: "Speaking (talk to interrupt)" }[st];
+      mic.className = `mic ${st === "listening" ? "on" : st === "wake" ? "wake" : ""}`; }),
+    bus.on("voice.transcript", (t) => t.text && (status.textContent = `Heard: “${t.text.slice(0, 60)}”`)),
+    bus.on("voice.toggle", toggleMic),
+  ];
+  root.append(h("div", { class: "chat-wrap" },
+    h("div", { class: "card conv-list" }, h("h3", {}, "Conversations", h("span", { class: "right" }, btn("+ New", async () => { cid = (await post("/api/conversations")).id; sessionStorage.setItem("jarvis_cid", cid); load(); renderList(await get("/api/conversations")); }, "sm"))), list),
+    h("div", { class: "card chat" },
+      h("div", { class: "voice-strip" }, h("div", { class: "level" }, level), status,
+        h("label", { class: "switch", style: { marginLeft: "auto" } }, wakeToggle, "Wake word"),
+        h("label", { class: "switch" }, speakToggle, "Speak replies"),
+        btn("■ Stop speaking", () => voice.interrupt(), "sm")),
+      msgs, h("div", { class: "composer" }, mic, input, btn("Send", () => send(input.value), "primary")))));
+  renderList(convs); await load(); input.focus();
+  return () => { offs.forEach((f) => f()); voice.onTranscript = null; if (voice.mode === "push") voice.close(); };
+}
+
+// =================================================================== APPROVALS
+async function approvals(root) {
+  const box = h("div", { class: "col" });
+  const histBox = h("div");
+  async function load() {
+    const items = await get("/api/approvals");
+    set(box, ...(items.length ? items.map((a) => card(null, h("div", { class: "col" },
+      h("div", { class: "row wrap" }, h("b", {}, `#${a.id} ${a.action}`), pill(a.risk, a.risk), pill(`${a.agent} agent`), pill(`from ${a.source}`), h("span", { class: "muted", style: { marginLeft: "auto" } }, ago(a.created_at))),
+      h("div", { class: "muted" }, a.reason), h("pre", { class: "out" }, JSON.stringify(a.params, null, 2)),
+      h("div", { class: "row" }, btn("✓ Approve & run", async (e) => { e.target.disabled = true; const r = await run(() => post(`/api/approvals/${a.id}`, { approve: true }));
+        toast({ title: r.result.ok ? "Done" : "Failed", body: r.result.ok ? a.action : r.result.error, level: r.result.ok ? "info" : "error" }); load(); }, "ok"),
+        btn("✕ Reject", async () => { await run(() => post(`/api/approvals/${a.id}`, { approve: false }), "Rejected"); load(); }, "danger"))))) : [card(null, empty("No actions are waiting for approval."))]));
+    const hist = await get("/api/approvals?status=all");
+    set(histBox, card("History", h("table", { class: "table" }, h("tr", {}, ["#", "Action", "Risk", "Status", "By", "When"].map((x) => h("th", {}, x))),
+      hist.slice(0, 40).map((a) => h("tr", {}, h("td", {}, a.id), h("td", {}, a.action), h("td", {}, pill(a.risk, a.risk)), h("td", {}, pill(a.status, a.status === "completed" ? "ok" : a.status === "pending" ? "warn" : a.status === "failed" ? "err" : "")),
+        h("td", { class: "muted" }, a.decided_by || "—"), h("td", { class: "muted" }, ago(a.created_at)))))));
+  }
+  root.append(head("Approvals", "Actions that need your permission before JARVIS runs them"), box, h("div", { style: { marginTop: "16px" } }, histBox));
+  await load();
+  const off1 = bus.on("approval.requested", load), off2 = bus.on("approval.decided", load);
+  return () => { off1(); off2(); };
+}
+
+// =================================================================== TASKS / REMINDERS / NOTES
+async function tasks(root) {
+  let tab = "tasks";
+  const body = h("div");
+  const tabs = h("div", { class: "tabs" }, ["tasks", "reminders", "notes"].map((t) => h("button", { "data-t": t, onclick: () => { tab = t; render(); } }, t[0].toUpperCase() + t.slice(1))));
+  async function render() {
+    tabs.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.t === tab));
+    if (tab === "tasks") {
+      const [open, done] = await Promise.all([get("/api/tasks?status=open"), get("/api/tasks?status=done")]);
+      const row = (t) => h("div", { class: "item" },
+        h("input", { type: "checkbox", checked: t.status === "done", onchange: async (e) => { await patch(`/api/tasks/${t.id}`, { status: e.target.checked ? "done" : "open" }); render(); } }),
+        h("div", { class: "grow" }, h("div", { class: "title", style: t.status === "done" ? { textDecoration: "line-through", opacity: .6 } : {} }, t.title),
+          t.notes ? h("div", { class: "muted" }, t.notes) : null),
+        t.priority === 1 ? pill("high", "err") : null, t.due_at ? h("span", { class: "muted" }, fmtTime(t.due_at)) : null,
+        h("span", { class: "muted hide-sm" }, t.source || ""),
+        btn("✕", async () => { await del(`/api/tasks/${t.id}`); render(); }, "sm icon"));
+      set(body, card("Open", open.length ? h("div", { class: "list" }, open.map(row)) : empty("Nothing to do. Impressive."), btn("+ Task", addTask, "sm primary")),
+        h("div", { style: { height: "16px" } }), card("Completed", done.length ? h("div", { class: "list" }, done.slice(0, 30).map(row)) : empty("None yet")));
+    } else if (tab === "reminders") {
+      const items = await get("/api/reminders");
+      set(body, card("Upcoming reminders", items.length ? h("div", { class: "list" }, items.map((r) => h("div", { class: "item" },
+        h("span", { class: "mono" }, fmtTime(r.remind_at)), h("div", { class: "grow title" }, r.text), r.repeat ? pill(r.repeat) : null, pill(r.channel),
+        btn("✕", async () => { await del(`/api/reminders/${r.id}`); render(); }, "sm icon")))) : empty("No reminders"), btn("+ Reminder", addReminder, "sm primary")));
+    } else {
+      const items = await get("/api/notes");
+      set(body, card("Notes", items.length ? h("div", { class: "grid g2" }, items.map((n) => h("div", { class: "card" },
+        h("h3", {}, n.title || "Note", h("span", { class: "right" }, btn("✎", () => editNote(n), "sm icon"), btn("✕", async () => { await del(`/api/notes/${n.id}`); render(); }, "sm icon"))),
+        h("div", { style: { whiteSpace: "pre-wrap" } }, n.body), h("div", { class: "muted", style: { fontSize: "11px", marginTop: "8px" } }, ago(n.updated_at))))) : empty("No notes"),
+        btn("+ Note", () => editNote(), "sm primary")));
+    }
+  }
+  async function addTask() {
+    const v = await form("New task", [{ name: "title", label: "Title" }, { name: "notes", label: "Notes", type: "textarea" },
+      { name: "due", label: "Due", type: "datetime-local" }, { name: "priority", label: "Priority", type: "select", options: [{ value: "2", label: "Normal" }, { value: "1", label: "High" }, { value: "3", label: "Low" }] }]);
+    if (v?.title) { await run(() => post("/api/tasks", { ...v, priority: +v.priority, due: v.due || null }), "Task added"); render(); }
+  }
+  async function addReminder() {
+    const v = await form("New reminder", [{ name: "text", label: "Remind me to…" }, { name: "when", label: "When", type: "datetime-local" },
+      { name: "repeat", label: "Repeat", type: "select", options: [{ value: "", label: "Once" }, "hourly", "daily", "weekly"] },
+      { name: "channel", label: "How", type: "select", options: [{ value: "notify", label: "Notification" }, { value: "speak", label: "Speak aloud" }, { value: "call", label: "Phone call" }] }]);
+    if (v?.text && v.when) { await run(() => post("/api/reminders", { ...v, repeat: v.repeat || null }), "Reminder set"); render(); }
+  }
+  async function editNote(n) {
+    const v = await form(n ? "Edit note" : "New note", [{ name: "title", label: "Title", value: n?.title }, { name: "body", label: "Note", type: "textarea", value: n?.body }]);
+    if (v?.body) { await run(() => n ? patch(`/api/notes/${n.id}`, v) : post("/api/notes", v)); render(); }
+  }
+  root.append(head("Tasks & Notes", "Shared with every device"), tabs, body);
+  render();
+  const offs = ["tasks.changed", "reminders.changed", "notes.changed"].map((e) => bus.on(e, render));
+  return () => offs.forEach((f) => f());
+}
+
+// =================================================================== CALENDAR
+async function calendar(root) {
+  let cursor = new Date(); cursor.setDate(1);
+  const grid = h("div", { class: "cal" }); const title = h("h1", {});
+  const upcoming = h("div");
+  async function render() {
+    const first = new Date(cursor); const startDow = (first.getDay() + 6) % 7;
+    const start = new Date(first); start.setDate(1 - startDow); start.setHours(0, 0, 0, 0);
+    const evs = await get(`/api/events?days=42&start=${start.getTime() / 1000}`);
+    title.textContent = cursor.toLocaleDateString([], { month: "long", year: "numeric" });
+    const today = new Date().toDateString();
+    set(grid, ...["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => h("div", { class: "dow" }, d)),
+      ...Array.from({ length: 42 }, (_, i) => {
+        const d = new Date(start); d.setDate(start.getDate() + i);
+        const dayEvs = evs.filter((e) => new Date(e.start_at * 1000).toDateString() === d.toDateString());
+        return h("div", { class: `day ${d.getMonth() !== cursor.getMonth() ? "other" : ""} ${d.toDateString() === today ? "today" : ""} ${dayEvs.length ? "has" : ""}`,
+          onclick: () => addEvent(d) }, d.getDate(), dayEvs.map((e) => h("div", { class: "ev", title: e.title }, `${fmtClock(e.start_at)} ${e.title}`)));
+      }));
+    const next = await get("/api/events?days=14");
+    set(upcoming, card("Next 14 days", next.length ? h("div", { class: "list" }, next.map((e) => h("div", { class: "item" },
+      h("span", { class: "mono" }, fmtTime(e.start_at)), h("div", { class: "grow title" }, e.title, e.location ? h("span", { class: "muted" }, ` · ${e.location}`) : null),
+      pill(e.source), e.source === "local" ? btn("✕", async () => { await del(`/api/events/${e.id}`); render(); }, "sm icon") : null))) : empty("Nothing scheduled")));
+  }
+  async function addEvent(day) {
+    const d = day || new Date(); const iso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    const v = await form("New event", [{ name: "title", label: "Title" }, { name: "start", label: "Start", type: "datetime-local", value: `${iso}T09:00` },
+      { name: "end", label: "End", type: "datetime-local", value: `${iso}T10:00` }, { name: "location", label: "Location" }]);
+    if (v?.title) { await run(() => post("/api/events", v), "Event added"); render(); }
+  }
+  root.append(h("div", { class: "view-head" }, title, h("div", { class: "actions" },
+    btn("‹", () => { cursor.setMonth(cursor.getMonth() - 1); render(); }), btn("Today", () => { cursor = new Date(); cursor.setDate(1); render(); }),
+    btn("›", () => { cursor.setMonth(cursor.getMonth() + 1); render(); }), btn("+ Event", () => addEvent(), "primary"),
+    btn("⟳ Sync calendars", async () => { const r = await run(() => post("/api/events/sync")); toast({ title: `Imported ${r.imported} events`, body: r.errors.length ? `${r.errors.length} feed errors` : "" }); render(); }))),
+    card(null, grid), h("div", { style: { marginTop: "16px" } }, upcoming));
+  render();
+  return bus.on("events.changed", render);
+}
+
+// =================================================================== BRIEFING
+async function briefing(root) {
+  const box = h("div", { class: "col" });
+  async function load() {
+    const b = await get("/api/briefing");
+    if (!b) { set(box, card(null, empty("No briefing yet. Generate one now."))); return; }
+    const d = b.data || {};
+    set(box, card(`Briefing · ${fmtTime(b.created_at)}`, h("div", { style: { whiteSpace: "pre-wrap", fontSize: "15px", lineHeight: 1.7 } }, b.content), btn("🔊 Speak", () => voice.say(b.content), "sm")),
+      h("div", { class: "grid g3" },
+        d.weather ? card(`Weather · ${d.weather.location}`, h("div", { class: "col" }, h("div", { class: "stat" }, `${Math.round(d.weather.now.temp_c)}°`, h("small", {}, d.weather.now.conditions)),
+          d.weather.forecast.map((f) => h("div", { class: "row" }, h("span", { class: "mono" }, f.date.slice(5)), f.conditions, h("span", { class: "muted", style: { marginLeft: "auto" } }, `${Math.round(f.min_c)}–${Math.round(f.max_c)}° · ${f.rain_chance}%`))))) : null,
+        d.health ? card("Computer health", h("div", { class: "col" }, ["cpu", "mem", "disk"].map((k) => h("div", {}, h("div", { class: "row" }, k.toUpperCase(), h("span", { class: "muted", style: { marginLeft: "auto" } }, `${Math.round(d.health[k])}%`)), bar(d.health[k]))))) : null,
+        d.news ? card("Headlines", h("div", { class: "list" }, d.news.map((n) => h("div", { class: "item" }, n)))) : null,
+        d.tech ? card("Technology", h("div", { class: "list" }, d.tech.map((n) => h("div", { class: "item" }, n)))) : null,
+        d.errors && Object.keys(d.errors).length ? card("Unavailable sources", h("div", { class: "list" }, Object.entries(d.errors).map(([k, v]) => h("div", { class: "item" }, h("b", {}, k), h("span", { class: "muted" }, v))))) : null));
+  }
+  root.append(head("Morning briefing", "Built only from live data sources", btn("Generate now", async (e) => { e.target.disabled = true; try { await run(() => post("/api/briefing/run")); await load(); } finally { e.target.disabled = false; } }, "primary"),
+    btn("Generate & speak", async (e) => { e.target.disabled = true; try { await run(() => post("/api/briefing/run?speak=true")); await load(); } finally { e.target.disabled = false; } }),
+    btn("Configure", () => location.hash = "#/settings")), box);
+  await load();
+  return bus.on("briefing", load);
+}
+
+// =================================================================== FILES
+async function files(root) {
+  let path = "~"; let tab = "browse";
+  const body = h("div");
+  const tabs = h("div", { class: "tabs" }, [["browse", "Browse"], ["storage", "Storage"], ["cleanup", "Cleanup"], ["duplicates", "Duplicates"], ["history", "History"]].map(([t, l]) =>
+    h("button", { "data-t": t, onclick: () => { tab = t; render(); } }, l)));
+  async function render() {
+    tabs.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.t === tab));
+    set(body, card(null, empty("Loading…")));
+    if (tab === "browse") {
+      const d = await get(`/api/files/list?path=${encodeURIComponent(path)}`);
+      path = d.path;
+      set(body, card(null, h("div", { class: "col" },
+        h("div", { class: "row wrap" }, btn("↑", () => { path = d.parent; render(); }, "sm"), h("span", { class: "mono grow" }, d.path),
+          btn("+ Folder", async () => { const v = await form("New folder", [{ name: "name", label: "Name" }]); if (v?.name) { await tool("create_folder", { path: `${d.path}/${v.name}` }); render(); } }, "sm"),
+          btn("Organise", async () => { const p = await tool("organise_preview", { path: d.path }); if (!p.ok) return;
+            const ok = await modal(`Organise ${p.result.count} files?`, h("div", { class: "col" }, Object.entries(p.result.summary).map(([k, v]) => h("div", {}, `${k}: ${v}`)), h("div", { class: "muted" }, "Every move can be undone from History.")), [{ label: "Organise" }]);
+            if (ok) { const r = await tool("organise_folder", { path: d.path }); if (r.ok) toast({ title: `${r.result.moved} files organised` }); render(); } }, "sm"),
+          isDesktop ? btn("Open", () => tool("open_url_or_path", { target: d.path }), "sm") : null),
+        h("table", { class: "table" }, h("tr", {}, h("th", {}, "Name"), h("th", { class: "hide-sm" }, "Size"), h("th", { class: "hide-sm" }, "Modified"), h("th", {}, "")),
+          d.items.map((it) => h("tr", {},
+            h("td", {}, h("a", { href: "#", onclick: (e) => { e.preventDefault(); if (it.dir) { path = it.path; render(); } else preview(it); } }, `${it.dir ? "▸ " : ""}${it.name}`)),
+            h("td", { class: "hide-sm muted" }, it.dir ? "—" : bytes(it.size)), h("td", { class: "hide-sm muted" }, ago(it.modified)),
+            h("td", { style: { textAlign: "right", whiteSpace: "nowrap" } },
+              btn("✎", async () => { const v = await form("Rename", [{ name: "n", label: "New name", value: it.name }]); if (v?.n) { await tool("rename_file", { path: it.path, new_name: v.n }); render(); } }, "sm icon"),
+              btn("🗑", async () => { if (await modal("Move to recycle bin?", h("div", { class: "mono" }, it.path), [{ label: "Recycle", class: "danger" }])) { await tool("recycle_file", { path: it.path }); render(); } }, "sm icon")))))))) ;
+    } else if (tab === "storage") {
+      const [st, an] = await Promise.all([get("/api/files/storage"), get(`/api/files/analyse?path=${encodeURIComponent(path)}`)]);
+      const max = an.children[0]?.size || 1;
+      set(body, h("div", { class: "grid g3" }, st.disks.map((d) => card(d.mount, h("div", { class: "col" }, h("div", { class: "stat" }, `${Math.round(d.percent)}`, h("small", {}, `% of ${bytes(d.total)}`)), bar(d.percent), h("div", { class: "muted" }, `${bytes(d.free)} free · ${d.fstype}`))))),
+        h("div", { style: { height: "16px" } }),
+        card(`Largest items in ${an.path}`, h("div", { class: "list" }, an.children.map((c) => h("div", { class: "item" }, h("div", { class: "grow" }, h("div", { class: "title" }, c.name), h("div", { class: "bar", style: { marginTop: "4px" } }, h("i", { style: { width: `${(c.size / max) * 100}%` } }))),
+          h("span", { class: "mono" }, c.human)))), an.complete ? null : pill("partial (time limit)", "warn")));
+    } else if (tab === "cleanup") {
+      const r = await get("/api/files/recommendations");
+      set(body, card(null, h("div", { class: "muted" }, r.note)), ...r.recommendations.map((rec) => card(`${rec.title}`, h("div", { class: "col" },
+        rec.items.length ? h("pre", { class: "out" }, rec.items.slice(0, 40).join("\n") + (rec.items.length > 40 ? `\n… ${rec.items.length - 40} more` : "")) : null,
+        ["duplicates", "temp"].includes(rec.kind) && rec.items.length ? btn(`Move ${rec.items.length} items to recycle bin`, async () => {
+          if (!await modal("Recycle these items?", h("div", {}, `${rec.items.length} items, ${rec.human}. They can be restored from History.`), [{ label: "Recycle", class: "danger" }])) return;
+          let n = 0; for (const p of rec.items) { const x = await tool("recycle_file", { path: p }); if (x.ok) n++; }
+          toast({ title: `${n} items recycled` }); render(); }, "danger") : null), rec.human)));
+    } else if (tab === "duplicates") {
+      const r = await get(`/api/files/duplicates?path=${encodeURIComponent(path === "~" ? "~/Downloads" : path)}`);
+      set(body, card(`Duplicates in ${r.root}`, r.groups.length ? h("div", { class: "list" }, r.groups.map((g) => h("div", { class: "item" }, h("div", { class: "grow" },
+        h("div", { class: "title" }, "Keep: ", h("span", { class: "mono" }, g.keep)), g.duplicates.map((p) => h("div", { class: "row" }, h("span", { class: "mono muted grow" }, p), btn("Recycle", async () => { await tool("recycle_file", { path: p }); render(); }, "sm")))),
+        h("span", { class: "mono" }, g.human)))) : empty("No duplicates found"), `${r.recoverable_human} recoverable`));
+    } else {
+      const items = await get("/api/files/history");
+      set(body, card("File operations", items.length ? h("table", { class: "table" }, h("tr", {}, ["Op", "Source", "Destination", "When", ""].map((x) => h("th", {}, x))),
+        items.map((o) => h("tr", {}, h("td", {}, pill(o.op)), h("td", { class: "mono" }, o.src || ""), h("td", { class: "mono hide-sm" }, o.dst || o.recycle_path || ""), h("td", { class: "muted" }, ago(o.created_at)),
+          h("td", {}, o.undone ? pill("undone") : ["recycle", "move", "rename", "copy", "mkdir"].includes(o.op) ? btn("Undo", async () => { await tool("undo_file_operation", { op_id: o.id }); render(); }, "sm") : null)))) : empty("No operations yet")));
+    }
+  }
+  async function preview(it) {
+    const r = await tool("read_document", { path: it.path });
+    if (r.ok) modal(it.name, h("pre", { class: "out", style: { maxHeight: "60vh" } }, r.result.text), []);
+  }
+  root.append(head("File management", "Every change is logged and reversible where possible"), tabs, body);
+  render();
+}
+
+// =================================================================== SYSTEM (processes, apps, docker, services)
+async function system(root) {
+  let tab = "processes"; const body = h("div");
+  const tabs = h("div", { class: "tabs" }, [["processes", "Processes"], ["apps", "Applications"], ["docker", "Docker"], ["terminal", "Command"]].map(([t, l]) => h("button", { "data-t": t, onclick: () => { tab = t; render(); } }, l)));
+  async function render() {
+    tabs.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.t === tab));
+    if (tab === "processes") {
+      const ps = await get("/api/system/processes");
+      set(body, card("Top processes", h("table", { class: "table" }, h("tr", {}, ["PID", "Name", "User", "CPU %", "Mem %", ""].map((x) => h("th", {}, x))),
+        ps.map((p) => h("tr", {}, h("td", { class: "mono" }, p.pid), h("td", {}, p.name), h("td", { class: "muted" }, p.username), h("td", {}, p.cpu_percent?.toFixed(1)), h("td", {}, p.memory_percent),
+          h("td", {}, btn("Close", async () => { await tool("close_application", { name: p.name }); setTimeout(render, 800); }, "sm"))))), btn("⟳", render, "sm")));
+    } else if (tab === "apps") {
+      const apps = await get("/api/system/apps"); const q = h("input", { class: "input", placeholder: "Search applications…" });
+      const list = h("div", { class: "grid g4" });
+      const draw = () => set(list, ...apps.filter((a) => !q.value || a.name.toLowerCase().includes(q.value.toLowerCase())).slice(0, 120).map((a) =>
+        h("button", { class: "btn", style: { justifyContent: "flex-start", overflow: "hidden" }, title: a.comment, onclick: async () => { const r = await tool("open_application", { name: a.id }); if (r.ok) toast({ title: `Launched ${a.name}` }); } }, a.name)));
+      q.addEventListener("input", draw); draw();
+      set(body, card(`Application launcher (${apps.length})`, h("div", { class: "col" }, q, list)));
+    } else if (tab === "docker") {
+      const d = await get("/api/system/docker");
+      if (!d.available) { set(body, card("Docker", h("div", { class: "col" }, h("div", {}, d.error), h("a", { href: "#/diagnostics" }, "Run diagnostics for a fix")))); return; }
+      set(body, card(`Containers${d.via_sudo ? " (via sudo)" : ""}`, h("table", { class: "table" }, h("tr", {}, ["Name", "Image", "Status", ""].map((x) => h("th", {}, x))),
+        d.containers.map((c) => h("tr", {}, h("td", {}, c.Names), h("td", { class: "muted" }, c.Image), h("td", {}, pill(c.Status, c.State === "running" ? "ok" : "")),
+          h("td", { style: { whiteSpace: "nowrap" } }, btn("Logs", async () => { const r = await tool("docker_logs", { container: c.Names }); if (r.ok) modal(`${c.Names} logs`, h("pre", { class: "out" }, r.result), []); }, "sm"),
+            btn(c.State === "running" ? "Stop" : "Start", () => tool("docker_control", { container: c.Names, action: c.State === "running" ? "stop" : "start" }), "sm")))))),
+        h("div", { style: { height: "16px" } }),
+        h("div", { class: "grid g2" }, card("Images", h("div", { class: "list" }, d.images.map((i) => h("div", { class: "item" }, h("div", { class: "grow title" }, `${i.Repository}:${i.Tag}`), h("span", { class: "mono" }, i.Size))))),
+          card("Volumes", h("div", { class: "list" }, d.volumes.map((v) => h("div", { class: "item" }, h("div", { class: "grow title mono" }, v.Name)))))));
+    } else {
+      const inp = h("input", { class: "input mono", placeholder: "e.g. df -h   (read-only commands run instantly; others need approval)" });
+      const out = h("pre", { class: "out" }, "");
+      const go = async () => { const r = await tool("run_command", { command: inp.value });
+        out.textContent = r.ok ? `$ ${r.result.command}\n${r.result.stdout}${r.result.stderr ? "\n" + r.result.stderr : ""}\n[exit ${r.result.exit_code}]` : (r.message || r.error); };
+      inp.addEventListener("keydown", (e) => e.key === "Enter" && go());
+      set(body, card("Controlled command execution", h("div", { class: "col" }, h("div", { class: "row" }, inp, btn("Run", go, "primary"), isDesktop ? btn("Open terminal", () => tool("open_terminal")) : null), out)));
+    }
+  }
+  root.append(head("System control", "Applications, processes, Docker and commands on the Kali machine"), tabs, body);
+  render();
+}
+
+// =================================================================== DIAGNOSTICS
+async function diagnostics(root) {
+  const box = h("div", { class: "grid g2" }); const summary = h("div", { class: "row wrap" });
+  const renderRes = (data) => {
+    if (!data) { set(box, card(null, empty("No diagnostics yet. Run a full scan."))); return; }
+    const results = data.results || {};
+    const counts = Object.values(results).reduce((a, r) => (a[r.status] = (a[r.status] || 0) + 1, a), {});
+    set(summary, ...Object.entries(counts).map(([k, v]) => pill(`${v} ${k}`, k)), h("span", { class: "muted" }, fmtTime(data.created_at || data.ts)));
+    set(box, ...Object.entries(results).map(([key, r]) => card(r.title, h("div", { class: "col" }, h("div", {}, r.summary),
+      r.recommendations.length ? h("ul", { style: { margin: 0, paddingLeft: "18px", color: "var(--muted)" } }, r.recommendations.map((x) => h("li", {}, x))) : null,
+      r.fixes.length ? h("div", { class: "row wrap" }, r.fixes.map((f) => btn(`Fix: ${f.description}`, async () => { const x = await tool("apply_diagnostic_fix", { fix: f.name });
+        if (x.ok) { toast({ title: x.result.ok ? "Fix applied" : "Fix failed", body: x.result.recheck?.summary, level: x.result.ok ? "info" : "error" }); scan(); } }, "sm ok"))) : null,
+      Object.keys(r.details || {}).length ? h("details", {}, h("summary", { class: "muted" }, "Details"), h("pre", { class: "out" }, JSON.stringify(r.details, null, 2))) : null), pill(r.status, r.status))));
+  };
+  const scan = async () => { set(box, card(null, empty("Running full diagnostics…"))); renderRes(await run(() => post("/api/diagnostics/run"))); };
+  root.append(head("System diagnostics", "Checks, explanations and approved fixes", btn("Run full diagnostic", scan, "primary")), summary, h("div", { style: { height: "12px" } }), box);
+  renderRes(await get("/api/diagnostics"));
+}
+
+// =================================================================== AGENTS
+async function agents(root) {
+  const [list, runs, ops] = await Promise.all([get("/api/agents"), get("/api/agents/runs"), get("/api/operations?limit=60")]);
+  root.append(head("Agents", "Specialist agents coordinated by the central orchestrator", btn("Evolution Centre →", () => location.hash = "#/evolution")),
+    h("div", { class: "grid g3" }, list.map((a) => card(a.name, h("div", { class: "col" }, h("div", { class: "muted" }, a.description),
+      h("div", { class: "row wrap" }, pill(`${a.tools.length} tools`), pill(`${a.stats.runs || 0} runs / 24h`, "info"), a.stats.errors ? pill(`${a.stats.errors} errors`, "err") : null,
+        a.stats.last_run ? h("span", { class: "muted" }, `last ${ago(a.stats.last_run)}`) : null),
+      h("details", {}, h("summary", { class: "muted" }, "Tools & permissions"), h("div", { class: "list" }, a.tools.map((t) => h("div", { class: "item" }, h("span", { class: "mono grow" }, t.name), pill(t.risk, t.risk)))))),
+      h("span", { class: "dot ok" })))),
+    h("div", { class: "grid g2", style: { marginTop: "16px" } },
+      card("Recent agent runs", h("table", { class: "table" }, runs.slice(0, 25).map((r) => h("tr", {}, h("td", {}, r.agent), h("td", { class: "mono" }, r.tool), h("td", {}, pill(r.status, r.status === "ok" ? "ok" : "err")), h("td", { class: "muted" }, `${r.duration_ms}ms`), h("td", { class: "muted" }, ago(r.created_at)))))),
+      card("Audit log", h("table", { class: "table" }, ops.slice(0, 25).map((o) => h("tr", {}, h("td", { class: "mono" }, o.action), h("td", {}, pill(o.status, o.status === "ok" ? "ok" : o.status === "refused" || o.status === "error" ? "err" : "warn")), h("td", { class: "muted" }, o.source), h("td", { class: "muted" }, ago(o.created_at))))))));
+}
+
+// =================================================================== MEMORY
+async function memory(root) {
+  const q = h("input", { class: "input", placeholder: "Search memories…" }); const box = h("div", { class: "list" });
+  const kind = h("select", { class: "input", style: { width: "160px" } }, ["", "fact", "preference", "instruction", "project", "person", "note"].map((k) => h("option", { value: k }, k || "All kinds")));
+  async function load() {
+    const items = await get(`/api/memory?q=${encodeURIComponent(q.value)}${kind.value ? `&kind=${kind.value}` : ""}`);
+    set(box, ...(items.length ? items.map((m) => h("div", { class: "item" }, pill(m.kind, m.kind === "instruction" ? "warn" : "info"),
+      h("div", { class: "grow" }, h("div", {}, m.content), h("div", { class: "muted", style: { fontSize: "11px" } }, `${m.source || ""} · ${ago(m.updated_at)}${m.tags ? " · " + m.tags : ""}`)),
+      btn(m.pinned ? "★" : "☆", async () => { await patch(`/api/memory/${m.id}`, { pinned: !m.pinned }); load(); }, "sm icon"),
+      btn("✎", async () => { const v = await form("Edit memory", [{ name: "content", label: "Memory", type: "textarea", value: m.content }, { name: "kind", label: "Kind", type: "select", value: m.kind, options: ["fact", "preference", "instruction", "project", "person", "note"] }, { name: "tags", label: "Tags", value: m.tags || "" }]); if (v) { await patch(`/api/memory/${m.id}`, v); load(); } }, "sm icon"),
+      btn("✕", async () => { if (await modal("Delete memory?", h("div", {}, m.content), [{ label: "Delete", class: "danger" }])) { await del(`/api/memory/${m.id}`); load(); } }, "sm icon"))) : [empty("No memories yet. JARVIS saves preferences and facts you tell it.")]));
+  }
+  q.addEventListener("input", () => { clearTimeout(q._t); q._t = setTimeout(load, 250); }); kind.addEventListener("change", load);
+  root.append(head("Memory", "What JARVIS remembers – shared across all devices", btn("+ Memory", async () => { const v = await form("New memory", [{ name: "content", label: "Memory", type: "textarea" }, { name: "kind", label: "Kind", type: "select", options: ["fact", "preference", "instruction", "project", "person", "note"] }]); if (v?.content) { await post("/api/memory", v); load(); } }, "primary")),
+    card(null, h("div", { class: "col" }, h("div", { class: "row" }, q, kind), box)));
+  load();
+  return bus.on("memory.changed", load);
+}
+
+// =================================================================== MARKETS & NEWS
+async function market(root) {
+  const wl = h("div"); const news = h("div"); const tech = h("div"); const usage = h("div");
+  async function load() {
+    const items = await get("/api/market/watchlist");
+    set(wl, card("Watchlist (read-only – JARVIS never trades)", items.length ? h("table", { class: "table" }, h("tr", {}, ["Symbol", "Price", "Change", "Source", ""].map((x) => h("th", {}, x))),
+      items.map((p) => h("tr", {}, h("td", {}, h("b", {}, p.symbol)), h("td", { class: "mono" }, p.error ? "—" : (p.price ?? p.price_usd)?.toLocaleString()),
+        h("td", {}, p.error ? pill("error", "err") : pill(`${(p.change_pct ?? p.change_24h_pct ?? 0).toFixed(2)}%`, (p.change_pct ?? p.change_24h_pct) >= 0 ? "ok" : "err")),
+        h("td", { class: "muted" }, p.error || p.source), h("td", {}, btn("✕", async () => { await tool("unwatch_symbol", { symbol: p.symbol }); load(); }, "sm icon"))))) : empty("Add symbols like AAPL, TSLA, BTC"),
+      btn("+ Symbol", async () => { const v = await form("Watch symbol", [{ name: "symbol", label: "Symbol" }, { name: "kind", label: "Type", type: "select", options: ["stock", "crypto"] }, { name: "above", label: "Alert above (optional)", type: "number" }, { name: "below", label: "Alert below (optional)", type: "number" }]);
+        if (v?.symbol) { await tool("watch_symbol", { symbol: v.symbol, kind: v.kind, alert_above: v.above ? +v.above : null, alert_below: v.below ? +v.below : null }); load(); } }, "sm primary")));
+  }
+  const feed = async (el, techFeed) => { const items = await get(`/api/news?tech=${techFeed}`); set(el, card(techFeed ? "Technology" : "News", h("div", { class: "list" }, items.map((n) => h("div", { class: "item" }, h("div", { class: "grow" }, h("a", { href: n.link, target: "_blank", rel: "noopener" }, n.title), h("div", { class: "muted", style: { fontSize: "11px" } }, n.source))))))); };
+  const u = await get("/api/usage");
+  set(usage, card("OpenAI API usage (30 days)", u.by_model.length ? h("table", { class: "table" }, h("tr", {}, ["Model", "Purpose", "Calls", "Prompt tok", "Completion tok"].map((x) => h("th", {}, x))),
+    u.by_model.map((r) => h("tr", {}, h("td", {}, r.model), h("td", {}, r.purpose), h("td", {}, r.calls), h("td", { class: "mono" }, r.prompt), h("td", { class: "mono" }, r.completion)))) : empty("No usage yet")));
+  root.append(head("Markets & News", "Live public data sources"), wl, h("div", { class: "grid g2", style: { marginTop: "16px" } }, news, tech), h("div", { style: { marginTop: "16px" } }, usage));
+  load(); feed(news, false); feed(tech, true);
+}
+
+// =================================================================== CALLS
+async function calls(root) {
+  const d = await get("/api/calls");
+  root.append(head("Phone calls", d.configured ? (d.two_way ? "Twilio connected · two-way calls enabled" : "Twilio connected · one-way (set a public URL for two-way)") : "Twilio not configured",
+    btn("Call me", async () => { const v = await form("Call", [{ name: "message", label: "What should JARVIS say?", type: "textarea" }, { name: "to", label: "Number (blank = your number)", placeholder: "+44…" }], "Call");
+      if (v?.message) { const r = await post("/api/calls", { message: v.message, to: v.to || null }); toast(r.pending_approval ? { title: "Approval requested", body: r.message, level: "warning" } : r.ok ? { title: "Calling…" } : { title: "Call failed", body: r.error, level: "error" }); } }, "primary")),
+    !d.configured ? card("Setup", h("div", { class: "col" }, h("div", {}, "Add your Twilio Account SID, Auth Token, Twilio phone number and your own number in Settings → API keys."), h("div", { class: "muted" }, "Two-way voice conversations additionally need a public HTTPS URL (Tailscale Funnel or Cloudflare Tunnel) – see docs/REMOTE_ACCESS.md."))) : null,
+    card("Call history", d.history.length ? h("div", { class: "list" }, d.history.map((c) => h("div", { class: "item" }, h("div", { class: "grow" }, h("div", {}, `${c.to_number} · ${c.purpose}`),
+      h("details", {}, h("summary", { class: "muted" }, "Transcript"), c.transcript.map((t) => h("div", {}, h("b", {}, `${t.role}: `), t.text)))), pill(c.status || "unknown"), h("span", { class: "muted" }, ago(c.created_at))))) : empty("No calls yet")));
+}
+
+// =================================================================== NOTIFICATIONS
+async function notifications(root) {
+  const box = h("div", { class: "list" });
+  async function load() {
+    const items = await get("/api/notifications");
+    set(box, ...(items.length ? items.map((n) => h("div", { class: "item", style: { opacity: n.read ? .6 : 1 } }, pill(n.level, n.level), h("div", { class: "grow" }, h("div", { class: "title" }, n.title), n.body ? h("div", { class: "muted" }, n.body) : null),
+      pill(n.category || ""), h("span", { class: "muted" }, ago(n.created_at)))) : [empty("No notifications")]));
+  }
+  root.append(head("Notifications", "", btn("Mark all read", async () => { await post("/api/notifications/read"); load(); })), card(null, box));
+  load();
+  return bus.on("notification", load);
+}
+
+// =================================================================== UPDATES
+async function updates(root) {
+  const box = h("div", { class: "col" });
+  async function load(refresh = false) {
+    const [u, backups] = await Promise.all([get(`/api/updates?refresh=${refresh}`), get("/api/backups")]);
+    const s = u.status || {};
+    set(box, h("div", { class: "grid g3" },
+      card("Installed", h("div", { class: "col" }, h("div", { class: "stat" }, `v${s.version}`), h("div", { class: "mono muted" }, `${s.branch || ""} @ ${s.commit || "?"}${s.dirty ? " (uncommitted changes)" : ""}`))),
+      card("Remote", h("div", { class: "col" }, s.error ? h("div", { class: "muted" }, s.error) : h("div", {}, s.available ? `${s.behind} update(s) available` : "Up to date"), h("div", { class: "muted mono" }, s.remote || "no remote"),
+        s.changes ? h("pre", { class: "out" }, s.changes.join("\n")) : null,
+        s.available ? btn("Install update (tested, with rollback)", async () => { const r = await post("/api/updates/apply"); toast(r.pending_approval ? { title: "Approval requested", body: "Approve the update from the desktop app", level: "warning" } : { title: r.ok ? "Update applied" : "Update failed", body: r.error || "" }); }, "primary") : null)),
+      card("Backups", h("div", { class: "col" }, h("div", {}, `${backups.length} database backups`), backups[0] ? h("div", { class: "muted" }, `latest ${fmtTime(backups[0].created)}`) : null, btn("Back up now", async () => { await run(() => post("/api/backups"), "Backup created"); load(); }, "sm")))),
+      s.pending_upgrades?.length ? card("Self-upgrade drafts", h("div", { class: "list" }, s.pending_upgrades.map((p) => h("div", { class: "item" }, h("div", { class: "grow" }, p.goal), pill(p.tests_passed ? "tests passed" : "tests failed", p.tests_passed ? "ok" : "err"),
+        btn("Apply", () => post("/api/updates/apply?branch=" + encodeURIComponent(p.branch)).then((r) => toast({ title: r.pending_approval ? "Approval requested" : "Submitted" })), "sm"))))) : null,
+      card("Update history", u.history.length ? h("table", { class: "table" }, u.history.map((x) => h("tr", {}, h("td", {}, x.kind), h("td", { class: "mono" }, `${x.from_version} → ${x.to_version}`), h("td", {}, pill(x.status, x.status === "applied" ? "ok" : x.status === "failed" ? "err" : "")), h("td", { class: "muted" }, ago(x.created_at)),
+        h("td", {}, isDesktop && x.status === "applied" ? btn("Roll back", async () => { if (await modal("Roll back this update?", h("div", {}, "Code and database return to the previous version; JARVIS restarts."), [{ label: "Roll back", class: "danger" }])) await run(() => post(`/api/updates/${x.id}/rollback`), "Rolled back"); }, "sm danger") : null)))) : empty("No updates applied yet")),
+      card("Dependencies", h("div", {}, btn("Check Python dependencies", async (e) => { e.target.disabled = true; const d = await get("/api/updates/dependencies"); e.target.replaceWith(h("div", { class: "col" }, h("div", {}, d.consistent ? "Dependency tree consistent" : "Conflicts found"), h("pre", { class: "out" }, d.outdated.map((o) => `${o.name} ${o.version} → ${o.latest_version}`).join("\n") || "All up to date"))); }, "sm"))));
+  }
+  root.append(head("Updates", "Validated update pipeline with backup and rollback", btn("Check for updates", () => load(true), "primary"), btn("Evolution Centre →", () => location.hash = "#/evolution")), box);
+  load();
+}
+
+// =================================================================== SETTINGS
+async function settings(root) {
+  const s = await get("/api/settings");
+  const p = s.preferences;
+  const field = (key, label, type = "text") => {
+    const val = Array.isArray(p[key]) ? p[key].join("\n") : p[key];
+    const el = type === "checkbox" ? h("input", { type: "checkbox", checked: !!val }) : type === "list" ? h("textarea", { class: "input", rows: 3 }, val || "") : h("input", { class: "input", type, value: val ?? "" });
+    el.dataset.key = key; el.dataset.type = type;
+    return type === "checkbox" ? h("label", { class: "switch" }, el, label) : h("label", { class: "field" }, label, el);
+  };
+  const prefs = h("div", { class: "grid g2" },
+    card("Personal", h("div", { class: "col" }, field("user_name", "Your name"), field("location_name", "Location (weather)"), field("project_dirs", "Project folders (one per line)", "list"))),
+    card("Morning briefing", h("div", { class: "col" }, field("briefing_enabled", "Daily briefing", "checkbox"), field("briefing_time", "Time", "time"), field("briefing_speak", "Speak it aloud", "checkbox"),
+      field("briefing_sections", "Sections (one per line)", "list"), field("summary_time", "Daily summary time", "time"))),
+    card("Sources", h("div", { class: "col" }, field("news_feeds", "News RSS feeds", "list"), field("tech_feeds", "Tech RSS feeds", "list"), field("calendar_ics_urls", "Calendar ICS URLs (Google/iCloud/Outlook)", "list"))),
+    card("Alerts & system", h("div", { class: "col" }, field("alert_cpu", "CPU alert %", "number"), field("alert_mem", "Memory alert %", "number"), field("alert_disk", "Disk alert %", "number"),
+      field("call_on_critical", "Phone me for critical alerts", "checkbox"), field("auto_check_updates", "Check for updates automatically", "checkbox"), field("downloads_dir", "Downloads folder"))));
+  const save = async () => {
+    const out = {};
+    prefs.querySelectorAll("[data-key]").forEach((el) => {
+      const t = el.dataset.type; let v = t === "checkbox" ? el.checked : el.value;
+      if (t === "list") v = el.value.split("\n").map((x) => x.trim()).filter(Boolean);
+      if (t === "number") v = +v;
+      out[el.dataset.key] = v;
+    });
+    await run(() => put("/api/settings", { preferences: out }), "Settings saved");
+  };
+  // voice devices
+  const voiceCard = h("div");
+  (async () => {
+    const st = await get("/api/voice/status").catch(() => ({}));
+    let devs = { inputs: [], outputs: [] }; try { devs = await voice.devices(); } catch {}
+    const micSel = h("select", { class: "input", onchange: (e) => voice.setMic(e.target.value) }, h("option", { value: "" }, "Default microphone"), devs.inputs.map((d) => h("option", { value: d.deviceId, selected: d.deviceId === voice.deviceId }, d.label || "Microphone")));
+    const spkSel = h("select", { class: "input", onchange: (e) => voice.setSpeaker(e.target.value) }, h("option", { value: "" }, "Default speaker"), devs.outputs.map((d) => h("option", { value: d.deviceId, selected: d.deviceId === voice.outputId }, d.label || "Speaker")));
+    const sens = h("input", { type: "range", min: "0.005", max: "0.12", step: "0.005", value: voice.threshold, oninput: (e) => voice.setThreshold(+e.target.value) });
+    const auto = h("input", { type: "checkbox", checked: localStorage.getItem("jarvis_autoplay") !== "0", onchange: (e) => localStorage.setItem("jarvis_autoplay", e.target.checked ? "1" : "0") });
+    set(voiceCard, card("Voice", h("div", { class: "col" },
+      h("div", { class: "row wrap" }, pill(st.tts ? "Fish Audio TTS ready" : "Fish Audio not configured", st.tts ? "ok" : "warn"), pill(`model ${st.model || "?"}`), st.stt_fallback_openai ? pill("OpenAI transcription fallback", "info") : null, st.voice_id ? pill("custom voice", "ok") : pill("default voice")),
+      h("label", { class: "field" }, "Microphone", micSel), h("label", { class: "field" }, "Speaker", spkSel), h("label", { class: "field" }, "Voice detection sensitivity (lower = more sensitive)", sens),
+      h("label", { class: "switch" }, auto, "Play spoken alerts/briefings on this device"),
+      field("voice_speed", "Speech speed (0.5–2.0)", "number"), field("continuous_conversation", "Continuous conversation", "checkbox"),
+      btn("Test voice", () => voice.say("Good day. All systems are operational."), "sm"))));
+    prefs.append(voiceCard);
+  })();
+  // secrets (desktop only)
+  const secretInputs = {};
+  const labels = { openai_api_key: "OpenAI API key", openai_model: "OpenAI model", fish_api_key: "Fish Audio API key", fish_voice_id: "Fish Audio voice (reference id)", twilio_account_sid: "Twilio Account SID", twilio_auth_token: "Twilio Auth Token", twilio_from_number: "Twilio phone number", owner_phone_number: "Your phone number", imap_host: "IMAP host", imap_user: "IMAP user", imap_password: "IMAP password" };
+  const secrets = card("API keys & integrations (encrypted, never leave this computer)", isDesktop ? h("div", { class: "col" },
+    Object.entries(labels).map(([k, l]) => { const inp = h("input", { class: "input", type: k.includes("key") || k.includes("token") || k.includes("password") ? "password" : "text", placeholder: s.secrets[k]?.configured ? `configured (${s.secrets[k].masked})` : "not set" }); secretInputs[k] = inp; return h("label", { class: "field" }, l, inp); }),
+    btn("Save keys", async () => { const out = {}; for (const [k, el] of Object.entries(secretInputs)) if (el.value) out[k] = el.value; await run(() => put("/api/settings/secrets", { secrets: out }), "Keys saved"); }, "primary"))
+    : h("div", { class: "muted" }, "For security, API keys can only be changed from the desktop app on the JARVIS computer."));
+  const pw = card("Account", h("div", { class: "col" }, btn("Change password", async () => { const v = await form("Change password", [{ name: "current", label: "Current password", type: "password" }, { name: "new", label: "New password (10+ chars)", type: "password" }]); if (v) await run(() => post("/api/auth/password", v), "Password changed"); }, "sm"),
+    h("div", { class: "muted mono" }, `Server ${s.server.host}:${s.server.port} · data ${s.server.data_dir} · v${s.server.version}`)));
+  root.append(head("Settings", "", btn("Save preferences", save, "primary")), prefs, h("div", { class: "grid g2", style: { marginTop: "16px" } }, secrets, pw));
+}
+
+export const views = { dashboard, chat, approvals, tasks, calendar, briefing, files, system, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution };

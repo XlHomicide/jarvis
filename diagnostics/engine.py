@@ -132,7 +132,7 @@ def _services():
 
 @check("jarvis_service", "JARVIS background service")
 def _jarvis():
-    st = system.service_status("jarvis.service", user=True)
+    st = system.service_status("jarvis-core.service", user=True)
     state = st.get("ActiveState", "unknown")
     if state == "active":
         return _r("ok", "Running under systemd (user service)", st)
@@ -165,7 +165,7 @@ def _docker():
 def _python():
     venv = ROOT_DIR / ".venv"
     details = {"python": sys.version.split()[0], "executable": sys.executable, "venv": venv.exists()}
-    rc, out, err = system.run_argv([str(venv / "bin/pip") if venv.exists() else "pip3", "check"], timeout=60)
+    rc, out, err = system.run_argv([str(venv / "bin/python") if venv.exists() else "python3", "-m", "pip", "check"], timeout=60)
     details["pip_check"] = (out or err).strip()[:2000]
     st = "ok" if rc == 0 else "warning"
     return _r(st, f"Python {details['python']}; dependencies " + ("consistent" if rc == 0 else "have conflicts"),
@@ -184,7 +184,7 @@ def _deps():
 
 @check("logs", "Application logs & crashes")
 def _logs():
-    rc, out, _ = system.run_argv(["journalctl", "--user", "-u", "jarvis.service", "-p", "err", "--since", "-24h",
+    rc, out, _ = system.run_argv(["journalctl", "--user", "-u", "jarvis-core.service", "-p", "err", "--since", "-24h",
                                   "--no-pager", "-o", "cat"], timeout=30)
     errs = [l for l in out.splitlines() if l.strip()][-20:]
     rc2, out2, _ = system.run_argv(["journalctl", "-p", "crit", "--since", "-24h", "--no-pager", "-o", "short", "-q"],
@@ -234,7 +234,7 @@ fix("start_docker", "Start the Docker daemon (sudo)", ["sudo", "-n", "systemctl"
 fix("docker_group", "Add your user to the docker group (sudo; re-login required)",
     ["sudo", "-n", "usermod", "-aG", "docker", __import__("getpass").getuser()], "docker")
 fix("reinstall_dependencies", "Reinstall JARVIS Python dependencies",
-    [str(ROOT_DIR / ".venv/bin/pip"), "install", "-r", str(ROOT_DIR / "requirements.txt")], "python")
+    [str(ROOT_DIR / ".venv/bin/python"), "-m", "pip", "install", "-r", str(ROOT_DIR / "requirements.txt")], "python")
 
 
 def run(keys: list[str] | None = None) -> dict:

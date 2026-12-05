@@ -1,0 +1,109 @@
+// JARVIS desktop shell: native window, tray, global shortcuts, notifications, mic permission.
+// The UI and all logic live in the JARVIS core (systemd service); this app only connects to it.
+const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, Notification, shell, session, nativeImage } = require("electron");
+const { spawn, execFileSync } = require("child_process");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const http = require("http");
+
+const PORT = process.env.JARVIS_PORT || "8777";
+const ORIGIN = `http://127.0.0.1:${PORT}`;
+const CONFIG_DIR = process.env.JARVIS_CONFIG_DIR || path.join(os.homedir(), ".config", "jarvis-core");
+const ROOT = path.resolve(__dirname, "..", "..");
+const ICON = path.join(__dirname, "..", "assets", "icon.png");
+let win = null, tray = null, quitting = false;
+
+// Many Kali installs (VMs, live USB) cannot launch Chromium's separate GPU process (error 1002), which
+// leaves the window blank. Software rendering inside the browser process is reliable; JARVIS_GPU=1 opts out.
+if (process.env.JARVIS_GPU !== "1") {
+  app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch("in-process-gpu");
+}
+
+if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
+app.on("second-instance", () => show());
+
+function health() {
+  return new Promise((resolve) => {
+    const req = http.get(`${ORIGIN}/api/health`, { timeout: 1500 }, (res) => { res.resume(); resolve(res.statusCode === 200); });
+    req.on("error", () => resolve(false)); req.on("timeout", () => { req.destroy(); resolve(false); });
+  });
+}
+
+async function ensureCore() {
+  if (await health()) return true;
+  // Prefer the systemd user service; fall back to starting the core directly.
+  try { execFileSync("systemctl", ["--user", "start", "jarvis-core.service"], { stdio: "ignore", timeout: 15000 }); }
+  catch {
+    const py = path.join(ROOT, ".venv", "bin", "python");
+    if (fs.existsSync(py)) spawn(py, ["-m", "backend.main"], { cwd: ROOT, detached: true, stdio: "ignore" }).unref();
+  }
+  for (let i = 0; i < 60; i++) { if (await health()) return true; await new Promise((r) => setTimeout(r, 500)); }
+  return false;
+}
+
+function desktopToken() {
+  try { return fs.readFileSync(path.join(CONFIG_DIR, "desktop.token"), "utf8").trim(); } catch { return ""; }
+}
+
+function send(cmd) { show(); win?.webContents.send("jarvis:command", cmd); }
+function show() { if (!win) return createWindow(); if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1360, height: 880, minWidth: 900, minHeight: 600, backgroundColor: "#05080f", title: "JARVIS", icon: ICON,
+    autoHideMenuBar: true, show: false,
+    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  win.once("ready-to-show", () => win.show());
+  win.webContents.setWindowOpenHandler(({ url }) => { if (!url.startsWith(ORIGIN)) shell.openExternal(url); return { action: "deny" }; });
+  win.webContents.on("will-navigate", (e, url) => { if (!url.startsWith(ORIGIN)) { e.preventDefault(); shell.openExternal(url); } });
+  win.on("close", (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });   // close to tray; core keeps running
+  win.loadURL(ORIGIN);
+}
+
+function offline() {
+  win = new BrowserWindow({ width: 640, height: 360, backgroundColor: "#05080f", title: "JARVIS", icon: ICON, autoHideMenuBar: true });
+  win.loadURL("data:text/html," + encodeURIComponent(
+    `<body style="background:#05080f;color:#cfefff;font:15px system-ui;padding:40px"><h2>JARVIS core is not running</h2>
+     <p>Start it with <code>~/Desktop/JARVIS/scripts/start.sh</code> or <code>systemctl --user start jarvis-core</code>,
+     then reopen this app. Diagnostics: <code>scripts/diagnostics.sh</code></p></body>`));
+}
+
+ipcMain.on("jarvis:token", (e) => {
+  // only hand the desktop token to our own core's pages
+  e.returnValue = e.senderFrame && e.senderFrame.url.startsWith(ORIGIN) ? desktopToken() : "";
+});
+ipcMain.on("jarvis:notify", (e, title, body) => {
+  if (e.senderFrame?.url.startsWith(ORIGIN) && Notification.isSupported())
+    new Notification({ title: String(title).slice(0, 120), body: String(body || "").slice(0, 400), icon: ICON }).show();
+});
+
+app.whenReady().then(async () => {
+  session.defaultSession.setPermissionRequestHandler((wc, permission, cb, details) => {
+    const own = (details.requestingUrl || wc.getURL()).startsWith(ORIGIN);
+    cb(own && ["media", "notifications", "clipboard-sanitized-write"].includes(permission));
+  });
+  session.defaultSession.setPermissionCheckHandler((wc, permission, origin) => origin.startsWith(ORIGIN) && ["media", "notifications"].includes(permission));
+
+  tray = new Tray(nativeImage.createFromPath(path.join(__dirname, "..", "assets", "tray.png")));
+  tray.setToolTip("JARVIS");
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "Open JARVIS", click: show },
+    { label: "Talk to JARVIS  (Ctrl+Alt+J)", click: () => send("voice") },
+    { label: "Approvals", click: () => send("approvals") },
+    { label: "Evolution Centre", click: () => send("evolution") },
+    { label: "System", click: () => send("system") },
+    { type: "separator" },
+    { label: "Quit window (core keeps running)", click: () => { quitting = true; app.quit(); } },
+  ]));
+  tray.on("click", show);
+  globalShortcut.register("Control+Alt+J", () => send("voice"));
+  globalShortcut.register("Control+Alt+Shift+J", show);
+
+  if (await ensureCore()) createWindow(); else offline();
+});
+app.on("before-quit", () => { quitting = true; });
+app.on("will-quit", () => globalShortcut.unregisterAll());
+app.on("window-all-closed", (e) => e.preventDefault());   // stay in tray

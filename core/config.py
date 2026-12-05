@@ -44,7 +44,7 @@ def _ensure_secret_file(path: Path, nbytes: int = 48) -> str:
 @dataclass
 class Settings:
     host: str = field(default_factory=lambda: _env("JARVIS_HOST", "127.0.0.1"))
-    port: int = field(default_factory=lambda: int(_env("JARVIS_PORT", "8765")))
+    port: int = field(default_factory=lambda: int(_env("JARVIS_PORT", "8777")))
     public_base_url: str = field(default_factory=lambda: _env("JARVIS_PUBLIC_URL", ""))
 
     openai_api_key: str = field(default_factory=lambda: _env("OPENAI_API_KEY"))

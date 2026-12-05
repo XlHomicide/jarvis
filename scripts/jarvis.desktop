@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=JARVIS
+GenericName=Personal AI Assistant
+Comment=JARVIS – chat, voice, automation and self-development
+Exec=@JARVIS_DIR@/desktop/node_modules/.bin/electron @JARVIS_DIR@/desktop
+Icon=@JARVIS_DIR@/desktop/assets/icon.png
+Terminal=false
+Categories=Utility;System;
+StartupWMClass=jarvis-desktop
+Keywords=assistant;ai;jarvis;voice;

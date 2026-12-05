@@ -1,0 +1,29 @@
+# JARVIS core – persistent background service (systemd --user).
+# Installed by scripts/install.sh, which replaces @JARVIS_DIR@ with the install path.
+# Runs without the desktop app; with `loginctl enable-linger $USER` it also starts at boot before login.
+[Unit]
+Description=JARVIS personal AI core (API, agents, scheduler, voice, evolution engine)
+Documentation=file://@JARVIS_DIR@/README.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=6
+
+[Service]
+Type=simple
+WorkingDirectory=@JARVIS_DIR@
+Environment=PYTHONUNBUFFERED=1
+# Roll back an update that keeps the core from starting (see docs/SELF_UPDATE.md)
+ExecStartPre=@JARVIS_DIR@/.venv/bin/python @JARVIS_DIR@/updater/verify.py
+ExecStart=@JARVIS_DIR@/.venv/bin/python -m backend.main
+Restart=on-failure
+RestartSec=5
+# graceful shutdown: uvicorn finishes requests, scheduler stops, SQLite WAL is checkpointed
+KillSignal=SIGINT
+TimeoutStopSec=30
+# hardening that does not interfere with JARVIS's job (it must control the user's desktop and files)
+NoNewPrivileges=false
+PrivateTmp=false
+
+[Install]
+WantedBy=default.target

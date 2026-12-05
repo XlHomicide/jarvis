@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# jarvisctl – manage JARVIS: status | start | stop | restart | logs | update | diagnostics | test | open | e2e
+DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+source "$DIR/common.sh"
+case "${1:-status}" in
+  status) healthy && { c_ok "running at $URL"; curl -fsS -m 3 "$URL/api/health"; echo; } || c_err "not running";
+          unit_installed && systemctl --user is-enabled -q "$UNIT" && c_info "service enabled (starts with your session)";;
+  start) exec "$DIR/start.sh";;
+  stop) exec "$DIR/stop.sh";;
+  restart) "$DIR/stop.sh"; exec "$DIR/start.sh";;
+  logs) unit_installed && exec journalctl --user -u "$UNIT" -f -n 100 || exec tail -f -n 100 "$DATA_DIR/logs/jarvis.log";;
+  update) shift; exec "$DIR/update.sh" "$@";;
+  diagnostics|diag) exec "$DIR/diagnostics.sh";;
+  test) cd "$JARVIS_DIR" && exec "$PY" -m pytest -q -p no:cacheprovider tests;;
+  e2e) cd "$JARVIS_DIR" && "$PY" tests/e2e/evolution_e2e.py && exec "$PY" tests/e2e/deploy_e2e.py;;
+  open) cd "$JARVIS_DIR/desktop" && exec npx electron .;;
+  *) sed -n 2p "$0"; exit 2;;
+esac
