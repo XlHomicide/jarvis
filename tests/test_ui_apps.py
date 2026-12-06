@@ -27,7 +27,8 @@ PHONE = Principal(username="owner", client="remote")
     ("JARVIS, pull up Developer Studio.", {"action": "open", "app": "devstudio"}),
     ("JARVIS, open Network Centre.", {"action": "open", "app": "network"}),
     ("show me my network", {"action": "open", "app": "network"}),
-    ("JARVIS, open Media Studio.", {"action": "planned", "name": "Media Studio"}),
+    ("JARVIS, open Media Studio.", {"action": "open", "app": "media"}),
+    ("open the mobile command centre", {"action": "planned", "name": "Mobile Command Centre"}),
     ("open the security centre", {"action": "open", "app": "security"}),
     ("open database manager", {"action": "open", "app": "database"}),
     ("open automation studio", {"action": "open", "app": "automation"}),
@@ -60,7 +61,7 @@ def test_navigation_goes_only_to_the_requesting_device(monkeypatch):
     assert ui_apps.handle("open the sidebar", "desktop") == "Navigation open."
     assert sent[-1] == ("ui.command", {"client": "desktop", "action": "sidebar", "visible": True})
     n = len(sent)
-    assert "isn't built yet" in ui_apps.handle("open media studio", "desktop") and len(sent) == n    # nothing fake opened
+    assert "isn't built yet" in ui_apps.handle("open mobile command centre", "desktop") and len(sent) == n    # nothing fake opened
 
 
 def test_close_returns_to_assistant_and_names_the_app(monkeypatch):
@@ -79,7 +80,7 @@ def test_ai_context_and_tools(monkeypatch):
     r = registry.execute("open_jarvis_app", {"app": "System Monitor"}, PHONE)
     ui = [d for ev, d in sent if ev == "ui.command"]
     assert r["ok"] and r["result"]["opened"] and ui[-1]["client"] == "remote" and ui[-1]["route"] == "system"
-    r = registry.execute("open_jarvis_app", {"app": "Media Studio"}, DESK)
+    r = registry.execute("open_jarvis_app", {"app": "Mobile Command Centre"}, DESK)
     assert r["ok"] and r["result"]["opened"] is False and "not built yet" in r["result"]["detail"]
     assert registry.tools["open_jarvis_app"].risk == "safe"           # showing a screen grants nothing
 

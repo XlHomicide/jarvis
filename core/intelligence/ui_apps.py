@@ -52,6 +52,8 @@ APPS: list[App] = [
         "developer", "my code", "code"), "Code editor, project files, git, run tasks and AI help.", "Applications"),
     App("security", "security", "Security Centre", "⛨", ("security centre", "security center", "security", "security check",
         "audit log", "security events"), "Exposure, logins, sudo, firewall, updates, audit log and approved fixes.", "Applications"),
+    App("media", "media", "Media Studio", "♫", ("media studio", "media", "my media", "media library", "my photos", "my pictures",
+        "my videos", "my music", "screenshots", "voice recorder"), "Media library, transcription, video summaries, speech, images, audio tools and conversion.", "Applications"),
     App("automation", "automation", "Automation Studio", "⟲", ("automation studio", "automations", "my automations", "automation",
         "workflows"), "When-this-then-that rules: schedules, thresholds, new files → JARVIS actions.", "Applications"),
     App("database", "database", "Database Manager", "⛁", ("database manager", "databases", "database", "my databases", "sqlite",
@@ -87,7 +89,6 @@ BY_ID = {a.id: a for a in APPS}
 
 # Applications from the side-application brief that are not built yet: named honestly instead of opening a mock-up.
 PLANNED = {
-    "media studio": "Media Studio",
     "mobile command centre": "Mobile Command Centre", "mobile command center": "Mobile Command Centre",
 }
 
@@ -111,6 +112,8 @@ def find(name: str) -> App | None:
     for a in APPS:
         if n == a.id or n == _norm(a.name) or n in (_norm(x) for x in a.aliases):
             return a
+    if planned(name):                         # "mobile command centre" must not open a screen whose alias it contains
+        return None
     best = None
     for a in APPS:
         for al in (a.name, *a.aliases):

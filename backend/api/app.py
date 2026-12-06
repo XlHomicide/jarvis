@@ -515,6 +515,47 @@ def _dbcall(fn, *args):
         raise HTTPException(400, str(exc))
 
 
+def _media(fn, *args):
+    from core import media
+    try:
+        return fn(*args)
+    except media.MediaError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/media/library")
+async def media_library(kind: str | None = None, q: str = "", folder: str | None = None, limit: int = 500, p: Principal = Auth):
+    from core import media
+    return await asyncio.to_thread(_media, media.library, kind, q, folder, min(max(limit, 1), 2000))
+
+
+@app.get("/api/media/info")
+async def media_info(path: str, p: Principal = Auth):
+    from core import media
+    return await asyncio.to_thread(_media, media.probe, path)
+
+
+@app.get("/api/media/thumb")
+async def media_thumb(path: str, p: Principal = Auth):
+    from core import media
+    f = await asyncio.to_thread(_media, media.thumbnail, path)
+    return FileResponse(f, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.get("/api/media/screenshots")
+def media_screenshots(p: Principal = Auth):
+    from core import media
+    return media.screenshots()
+
+
+@app.post("/api/media/upload")
+async def media_upload(file: UploadFile = File(...), p: Principal = Auth):
+    """Voice recordings (and files dropped into Media Studio) – saved in JARVIS's media folder, never elsewhere."""
+    from core import media
+    data = await file.read()
+    return await asyncio.to_thread(_media, media.save_upload, data, file.filename or "recording.webm")
+
+
 @app.get("/api/automations")
 def automations_list(p: Principal = Auth):
     from core import automations as au

@@ -1,4 +1,4 @@
 """Importing this package registers every agent's tools with the orchestrator."""
 from agents import (developer_agent, evolution_agent, file_agent, market_agent, personal_agent,  # noqa: F401
                     research_agent, system_agent, interface_agent, network_agent, security_agent, database_agent,
-                    automation_agent)
+                    automation_agent, media_agent)

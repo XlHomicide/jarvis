@@ -302,3 +302,22 @@ pre.out { background: rgba(0,0,0,.35); border: 1px solid var(--line); border-rad
 .au-stepedit { padding: 8px; border: 1px solid rgba(255,255,255,.08); border-radius: 8px; display: flex; flex-direction: column; gap: 6px; }
 .au-check { padding: 8px; background: rgba(56,214,255,.05); border-radius: 8px; gap: 4px; }
 .input.bad { border-color: #ff5a6e; }
+
+/* ---------------------------------------------------------------- Media Studio */
+.md { display: grid; grid-template-columns: 1fr minmax(340px, 420px); gap: 12px; align-items: start; }
+.md:has(.md-side:empty) { grid-template-columns: 1fr; }
+@media (max-width: 1000px) { .md { grid-template-columns: 1fr; } }
+.md-side { position: sticky; top: 8px; max-height: calc(100vh - 160px); overflow: auto; }
+.md-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+.md-tile { cursor: pointer; border-radius: 10px; padding: 6px; background: rgba(255,255,255,.03); min-width: 0; }
+.md-tile:hover { background: rgba(56,214,255,.10); }
+.md-thumb { height: 96px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 30px; color: rgba(56,214,255,.6);
+  background: rgba(0,0,0,.25) center / cover no-repeat; }
+.md-thumb.has { color: transparent; }
+.md-name { font-size: 12px; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.md-meta { font-size: 11px; }
+.md-full { max-width: 100%; max-height: 50vh; border-radius: 8px; display: block; }
+.md-info { font-size: 12px; display: grid; gap: 2px; }
+.md-text { max-height: 40vh; white-space: pre-wrap; }
+.md-meter { height: 6px; background: rgba(255,255,255,.06); border-radius: 3px; overflow: hidden; }
+.md-meter > div { height: 100%; width: 0; background: #38d6ff; transition: width .1s; }

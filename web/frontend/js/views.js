@@ -10,6 +10,7 @@ import { devstudio } from "./devstudio.js";
 import { security } from "./security.js";
 import { database } from "./dbmanager.js";
 import { automation } from "./automation.js";
+import { media } from "./media.js";
 import { voice } from "./voice.js";
 import { evolution } from "./evolution.js";
 import { modules } from "./modules.js";
@@ -636,4 +637,4 @@ async function settings(root) {
   root.append(head("Settings", "", btn("Save preferences", save, "primary")), prefs, ai, fid, goo, h("div", { class: "grid g2", style: { marginTop: "16px" } }, secrets, pw));
 }
 
-export const views = { dashboard, chat, approvals, tasks, calendar, briefing, files, system, network, devstudio, security, database, automation, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution, modules, command, sideapps };
+export const views = { dashboard, chat, approvals, tasks, calendar, briefing, files, system, network, devstudio, security, database, automation, media, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution, modules, command, sideapps };
