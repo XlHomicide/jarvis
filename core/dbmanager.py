@@ -202,6 +202,16 @@ def schema(path: str) -> dict:
                 count = con.execute(f"SELECT COUNT(*) FROM {_q(name)}").fetchone()[0]
             except sqlite3.Error:
                 count = None
+            if count and count <= 50_000:                 # the real values of short categorical columns (status, kind…)
+                for c in cols:
+                    if c["pk"] or (c["type"] or "TEXT").upper() not in ("TEXT", "", "VARCHAR", "CHAR"):
+                        continue
+                    try:
+                        vals = [r[0] for r in con.execute(f"SELECT DISTINCT {_q(c['name'])} FROM {_q(name)} LIMIT 13")]
+                    except sqlite3.Error:
+                        continue
+                    if 0 < len(vals) <= 12 and all(v is None or (isinstance(v, str) and len(v) <= 40) for v in vals):
+                        c["values"] = vals
             tables.append({"name": name, "type": typ, "columns": cols, "rows": count, "sql": sql,
                            "indexes": [o[1] for o in objs if o[0] == "index" and o[2] == name],
                            "protected": is_jarvis(p) and name not in JARVIS_WRITABLE})

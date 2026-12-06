@@ -14,7 +14,8 @@ def db_list(a):
     return dbm.discover()
 
 
-@registry.tool(DB, "db_schema", "Tables and views of an SQLite database with columns, row counts and indexes.",
+@registry.tool(DB, "db_schema", "Tables and views of an SQLite database with columns, row counts, indexes and the actual values "
+               "of short text columns (so queries filter on real values).",
                {"type": "object", "properties": {"path": _path}, "required": ["path"]})
 def db_schema(a):
     dbm.remember(a["path"])
@@ -22,7 +23,8 @@ def db_schema(a):
 
 
 @registry.tool(DB, "db_query", "Run ONE read-only SQL query (SELECT / read-only PRAGMA) on an SQLite database; at most 1000 rows, 10 s. "
-               "Use this for every question about data (counts, lookups) – never db_write.",
+               "Use this for every question about data (counts, lookups) – never db_write. Call db_schema first: it lists each "
+               "column's real values for short text columns (e.g. status) – filter on those, never on guessed values.",
                {"type": "object", "properties": {"path": _path, "sql": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["path", "sql"]})
 def db_query(a):
     return dbm.query(a["path"], a["sql"], int(a.get("limit") or 200))

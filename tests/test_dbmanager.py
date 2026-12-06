@@ -32,6 +32,7 @@ def test_schema_rows_paging_sort_filter(mydb):
     s = dbm.schema(str(mydb))
     t = s["tables"][0]
     assert t["name"] == "items" and t["rows"] == 3 and [c["name"] for c in t["columns"]] == ["id", "name", "price", "pic"]
+    assert sorted(t["columns"][1]["values"]) == ["apple", "pear", "plum"] and "values" not in t["columns"][2]
     r = dbm.rows(str(mydb), "items", order="price", desc=True)
     assert [x[1] for x in r["rows"]] == ["pear", "apple", "plum"] and r["rows"][1][3] == "<blob 2 bytes>"
     assert [x[1] for x in dbm.rows(str(mydb), "items", filter_col="name", filter_val="plu")["rows"]] == ["plum"]
