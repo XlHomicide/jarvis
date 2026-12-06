@@ -146,8 +146,9 @@ def output_tokens(default: int | None) -> int | None:
 
 
 def serious_task(task: str) -> str:
-    """Serious Mode never uses the quick tier: everyday requests go to the strongest reasoning model."""
-    return "reasoning" if task == "quick" else task
+    """Serious Mode never uses the quick or long-context tiers (whose models are weaker): everyday and research
+    requests go to the strongest reasoning model, code to the strongest code model."""
+    return "code" if task == "code" else "reasoning"
 
 
 # ------------------------------------------------------------------ transparency
@@ -161,11 +162,11 @@ def capabilities() -> dict:
         provs[pid] = {"configured": ok, "status": why}
     tasks = {}
     for t in ("code", "reasoning", "research"):
-        c = router.candidates(t)
+        c = router.candidates(serious_task(t))
         tasks[t] = {"label": router.LABEL[t], "model": f"{c[0][0]}:{c[0][1]}" if c else None,
                     "effort": effort_preview(c[0]) if c else None,
                     "fallbacks": [f"{p}:{m}" for p, m in c[1:4]],
-                    "best_possible": f"{router.PREFS[t][0][0]}:{router.PREFS[t][0][1][0]}"}
+                    "best_possible": f"{router.PREFS[serious_task(t)][0][0]}:{router.PREFS[serious_task(t)][0][1][0]}"}
     limits = []
     best_missing = [t for t, v in tasks.items() if v["model"] and not v["model"].startswith(v["best_possible"].split(":")[0] + ":")]
     unconfigured = [providers.get(p).name for p in ("anthropic", "gemini") if not provs[p]["configured"]]

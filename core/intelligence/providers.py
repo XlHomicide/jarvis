@@ -239,8 +239,10 @@ class OpenAIProvider(OpenAICompatible):
         return config.get("openai_model") or OPENAI_DEFAULT
 
     def _discover(self):
+        # "-pro" and deep-research models only work through the Responses API, not chat completions
+        # (verified 2026-12-06: gpt-5.5-pro → 404 "not a chat model") – never offer them
         skip = ("embedding", "whisper", "tts", "dall-e", "moderation", "image", "transcribe", "audio", "realtime",
-                "search", "babbage", "davinci", "computer-use")
+                "search", "babbage", "davinci", "computer-use", "-pro", "deep-research")
         return [m.id for m in self.client().models.list()
                 if m.id.startswith(("gpt-", "o1", "o3", "o4", "o5", "chatgpt-")) and not any(s in m.id for s in skip)]
 

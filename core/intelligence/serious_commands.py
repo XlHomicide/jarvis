@@ -15,13 +15,13 @@ _LEAD = r"^\s*(?:(?:hey|ok|okay)\s+)?(?:jarvis[\s,.:;!-]*)?"
 _END = r"(?:\s*(?:please|now|jarvis))*\s*(?P<sep>[.!?,;:]+|\s*$|\s+(?=and\s|then\s))"
 PATTERNS = [
     ("off", re.compile(_LEAD + r"(?:(?:switch|go|change|return|get)\s+(?:back\s+)?to\s+|back\s+to\s+|enter\s+|activate\s+)?normal\s+mode(?:\s+on)?" + _END, re.I)),
-    ("off", re.compile(_LEAD + r"(?:(?:turn|switch)\s+off|exit|leave|disable|deactivate|end|stop|cancel)\s+serious\s+mode" + _END, re.I)),
-    ("off", re.compile(_LEAD + r"serious\s+mode\s+off" + _END, re.I)),
-    ("status", re.compile(_LEAD + r"(?:serious\s+mode\s+status|is\s+serious\s+mode\s+(?:on|active|enabled)\??|"
-                          r"(?:what(?:'s| is)\s+the\s+)?serious\s+mode\s+state)" + _END, re.I)),
-    ("settings", re.compile(_LEAD + r"(?:open\s+|show\s+(?:me\s+)?)?serious\s+mode\s+settings" + _END, re.I)),
+    ("off", re.compile(_LEAD + r"(?:(?:turn|switch)\s+off|exit|leave|disable|deactivate|end|stop|cancel)\s+(?:serious|sirius|serius|cereus)\s+mode" + _END, re.I)),
+    ("off", re.compile(_LEAD + r"(?:serious|sirius|serius|cereus)\s+mode\s+off" + _END, re.I)),
+    ("status", re.compile(_LEAD + r"(?:(?:serious|sirius|serius|cereus)\s+mode\s+status|is\s+(?:serious|sirius|serius|cereus)\s+mode\s+(?:on|active|enabled)\??|"
+                          r"(?:what(?:'s| is)\s+the\s+)?(?:serious|sirius|serius|cereus)\s+mode\s+state)" + _END, re.I)),
+    ("settings", re.compile(_LEAD + r"(?:open\s+|show\s+(?:me\s+)?)?(?:serious|sirius|serius|cereus)\s+mode\s+settings" + _END, re.I)),
     ("on", re.compile(_LEAD + r"(?:(?:enter|activate|engage|enable|start|switch\s+to|go\s+to|go\s+into|turn\s+on|use)\s+)?"
-                      r"serious\s+mode(?:\s+on)?" + _END, re.I)),
+                      r"(?:serious|sirius|serius|cereus)\s+mode(?:\s+on)?" + _END, re.I)),
 ]
 
 

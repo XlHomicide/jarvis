@@ -79,6 +79,8 @@ def use_fakes(monkeypatch, script):
 # ------------------------------------------------------------------ commands
 @pytest.mark.parametrize("text,want", [
     ("JARVIS, Serious Mode.", ("on", "")),
+    ("Jarvis Sirius Mode.", ("on", "")),                       # how local Whisper actually heard it
+    ("Sirius mode off", ("off", "")),
     ("Enter Serious Mode", ("on", "")),
     ("serious mode on", ("on", "")),
     ("JARVIS, Serious Mode. Build us a complete application tonight.", ("on", "Build us a complete application tonight")),
@@ -145,6 +147,7 @@ def test_strongest_model_selection(monkeypatch):
     assert r.task == "reasoning" and (r.pid, r.model) == ("anthropic", "claude-opus-5-5")
     assert r.reason.startswith("Serious Mode") and "effort max" in r.reason
     assert router.route(None, "fix this python traceback").task == "code"
+    assert router.route(None, "summarise this research paper in depth").task == "reasoning"   # not the weaker long-context tier
     # a hand-picked conversation model and agent models give way to the strongest one while Serious Mode is on
     kv.set("ai_provider", "openai")
     kv.set("ai_conversation_models", {"77": "openai:gpt-4.1-mini"})

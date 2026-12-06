@@ -726,7 +726,9 @@ def system_busy(p: Principal = Auth):
     mods = [{"id": j["id"], "module": j["module"], "action": j["action"], "started": j["started"],
              "last": (j["log"] or [""])[-1][:160]} for j in list(_mm.jobs.values()) if j["status"] == "running"]
     bg = [j for j in _jobs.recent(50) if j["status"] == "running"]
-    return {"busy": bool(mods or bg), "module_jobs": mods, "background_jobs": bg}
+    from core import serious_builds
+    mission = serious_builds.running()     # resumes after a restart, but loses the step in progress
+    return {"busy": bool(mods or bg or mission), "module_jobs": mods, "background_jobs": bg, "serious_mission": mission}
 
 
 @app.get("/api/jobs")
