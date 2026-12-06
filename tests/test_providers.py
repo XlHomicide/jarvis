@@ -213,3 +213,17 @@ def test_system_prompt_is_cache_friendly():
     static_a, sep, _ = a.partition(providers.LIVE_MARKER)
     assert sep and static_a == b.partition(providers.LIVE_MARKER)[0]      # identical prefix on every request
     assert "Current local time" not in static_a                          # the clock is in the live part
+
+
+def test_cloud_tool_list_capped_at_128_and_relevant_tools_kept():
+    import agents, modules  # noqa: F401
+    from core.intelligence.engine import MAX_CLOUD_TOOLS, cap_tools
+    from core.orchestration.registry import registry
+    all_tools = [t.openai_schema() for t in registry.tools.values()]
+    assert len(all_tools) > MAX_CLOUD_TOOLS                  # the situation that broke chat live
+    out = cap_tools(all_tools, "send an email with gmail and check my calendar")
+    names = [t["function"]["name"] for t in out]
+    assert len(out) == MAX_CLOUD_TOOLS and {"gmail_send", "google_calendar_list", "remember", "system_status"} <= set(names)
+    order = [t["function"]["name"] for t in all_tools]
+    assert names == sorted(names, key=order.index)           # registry order kept (prompt-cache friendly)
+    assert cap_tools(all_tools[:50], "x") == all_tools[:50]

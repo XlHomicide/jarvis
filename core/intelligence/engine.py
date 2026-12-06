@@ -81,6 +81,23 @@ def select_tools(tools: list[dict], text: str, budget: int = LOCAL_TOOL_BUDGET) 
     return [t for t in ranked[:budget] if score(t) > 0] or ranked[:8]
 
 
+MAX_CLOUD_TOOLS = 128      # OpenAI (and OpenAI-compatible APIs) reject more than 128 tools in one request
+
+
+def cap_tools(tools: list[dict], text: str, limit: int = MAX_CLOUD_TOOLS) -> list[dict]:
+    """Keep at most ``limit`` tools: the most relevant to ``text`` (ties keep registry order), returned in registry
+    order so the tool list – part of the cached prompt prefix – changes as little as possible between requests."""
+    if len(tools) <= limit:
+        return tools
+    keep = {id(t) for t in select_tools(tools, text, budget=limit)}
+    if len(keep) < limit:                                   # fill with the rest, in registry order
+        for t in tools:
+            if len(keep) >= limit:
+                break
+            keep.add(id(t))
+    return [t for t in tools if id(t) in keep]
+
+
 def record_usage(usage: Any, model_name: str, purpose: str, provider_name: str = "openai") -> None:
     if not usage:
         return
@@ -345,6 +362,9 @@ def _run_loop(cid: int, text: str, principal: Principal, source: str, actions: l
         if pid_ == "ollama":
             t = select_tools(t, text)
             s += "\nYou are running on a local model via Ollama. Only call a tool when it is clearly needed."
+        elif len(t) > MAX_CLOUD_TOOLS:
+            recent = " ".join(str(m.get("content") or "") for m in history(cid)[-6:] if m.get("role") in ("user", "assistant"))
+            t = cap_tools(t, f"{text} {recent}")
         info["used"] = f"{pid_}:{m_}"
         info["route"] = reason
         return prov_, s, t
