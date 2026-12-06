@@ -122,6 +122,10 @@ class Apple(Module):
     fields = [
         Field("apple_id", "Apple ID email", desktop_only=True,
               help="The email you sign in to iCloud with (e.g. name@icloud.com)."),
+        Field("mail_address", "iCloud Mail address", desktop_only=True,
+              help="Only needed for Mail when your Apple ID is not an Apple address (e.g. a Gmail Apple ID): your "
+                   "@icloud.com address. iCloud Mail logs in and sends with it. Leave empty if your Apple ID ends in "
+                   "@icloud.com, @me.com or @mac.com."),
         Field("app_password", "App-specific password", secret=True,
               help="Create one at account.apple.com → Sign-In and Security → App-Specific Passwords (format xxxx-xxxx-xxxx-xxxx). "
                    "Never your real Apple ID password."),
@@ -140,6 +144,16 @@ class Apple(Module):
         if not user or not pw:
             raise AppleError("Apple ID and app-specific password not set – JARVIS → Modules → Apple iCloud (desktop).")
         return user, pw
+
+    def mail_user(self) -> str:
+        """iCloud Mail only accepts an Apple address (@icloud.com / @me.com / @mac.com) for IMAP and SMTP."""
+        user, _ = self.creds()
+        addr = (self.cfg("mail_address") or "").strip() or user
+        if not re.search(r"@(icloud|me|mac)\.com$", addr, re.I):
+            raise AppleError("iCloud Mail needs your @icloud.com address (your Apple ID is not an Apple address) – add it "
+                             "under Modules → Apple iCloud → iCloud Mail address. If you have none, turn on iCloud Mail "
+                             "on your iPhone: Settings → [your name] → iCloud → iCloud Mail.")
+        return addr
 
     def check_installed(self):
         return True, "built in (IMAP/SMTP, CalDAV, CardDAV – no extra software)"
@@ -198,7 +212,8 @@ class Apple(Module):
 
     # ---- mail (IMAP / SMTP) ------------------------------------------------------------------------------------
     def _imap(self) -> imaplib.IMAP4_SSL:
-        user, pw = self.creds()
+        _, pw = self.creds()
+        user = self.mail_user()
         m = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT, timeout=30)
         try:
             m.login(user, pw)
@@ -257,7 +272,7 @@ class Apple(Module):
             m.logout()
 
     def _compose(self, to: str, subject: str, body: str, reply_to_id: str | None) -> MIMEText:
-        user, _ = self.creds()
+        user = self.mail_user()
         msg = MIMEText(body, "plain", "utf-8")
         msg["From"], msg["To"], msg["Subject"] = user, to, subject
         msg["Date"] = email.utils.formatdate(localtime=True)
@@ -280,7 +295,8 @@ class Apple(Module):
         return {"saved_to": "Drafts", "to": to, "subject": subject}
 
     def mail_send(self, to: str, subject: str, body: str, reply_to_id: str | None = None) -> dict:
-        user, pw = self.creds()
+        _, pw = self.creds()
+        user = self.mail_user()
         msg = self._compose(to, subject, body, reply_to_id)
         with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30) as s:
             s.starttls()

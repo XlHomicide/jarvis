@@ -178,3 +178,17 @@ def test_password_desktop_only_and_never_returned():
         from security.secrets import secret_store
         secret_store.set("module.apple.app_password", "")
         ap.apple.set_cfg({"apple_id": ""})
+
+
+def test_mail_needs_an_apple_address_when_apple_id_is_gmail(monkeypatch):
+    monkeypatch.setattr(ap.imaplib, "IMAP4_SSL", FakeIMAP)
+    monkeypatch.setattr(ap.apple, "creds", lambda: ("me@gmail.com", PW))
+    cfg = {"mail_address": ""}
+    monkeypatch.setattr(ap.apple, "cfg", lambda k, d=None: cfg.get(k, d))
+    with pytest.raises(ap.AppleError, match="needs your @icloud.com address"):
+        ap.apple.mail_search("x")
+    cfg["mail_address"] = "me@icloud.com"
+    logins = []
+    monkeypatch.setattr(FakeIMAP, "login", lambda self, u, p: logins.append(u))
+    ap.apple.mail_search("x")
+    assert logins == ["me@icloud.com"]
