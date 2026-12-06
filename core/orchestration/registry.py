@@ -226,3 +226,4 @@ registry.agent("research", "Research Agent", "Web research, reading pages, summa
 registry.agent("developer", "Developer Agent", "Code analysis, tests, git status, debugging, self-upgrade drafts.")
 registry.agent("personal", "Personal Assistant Agent", "Tasks, reminders, notes, calendar, briefings, memory, email, calls.")
 registry.agent("market", "Market Research Agent", "Market prices, watchlists and financial event monitoring. Never trades.")
+registry.agent("interface", "Interface Agent", "Opens and closes JARVIS applications and the on-demand navigation panel.")

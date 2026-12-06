@@ -1,0 +1,209 @@
+"""JARVIS applications and on-demand navigation – the documented interface between the assistant and its side apps.
+
+Every JARVIS application is one entry in ``APPS``: an id, the page (route) that shows it, a display name, the phrases
+people use for it, and what it does. The same registry drives:
+
+* the summoned navigation panel (GET /api/ui/apps – there is no permanently visible sidebar);
+* plain voice / text commands, answered instantly without an AI round-trip (``parse`` / ``handle``):
+  "open the sidebar", "hide navigation", "open File Commander", "pull up System Monitor", "close this application",
+  "return to main assistant";
+* the AI tools ``open_jarvis_app`` / ``close_jarvis_app`` / ``jarvis_navigation`` for mixed requests
+  ("open System Monitor and tell me why my computer is slow");
+* the live context the AI sees: which application is open on each device (``set_open`` / ``open_apps``).
+
+Navigation is delivered as a ``ui.command`` event tagged with the requesting device kind ("desktop" or "remote"), so a
+command spoken on the iPhone moves the iPhone's screen, not the desktop's. Opening an application never grants any
+permission: every action inside it still goes through the central registry and its approvals.
+"""
+from __future__ import annotations
+
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+
+from core.events import bus
+
+
+@dataclass(frozen=True)
+class App:
+    id: str
+    route: str
+    name: str
+    icon: str
+    aliases: tuple[str, ...] = ()
+    description: str = ""
+    group: str = "Applications"
+    desktop_only: bool = False
+    words: tuple[str, ...] = field(default=(), compare=False)
+
+
+APPS: list[App] = [
+    App("assistant", "command", "Main Assistant", "◎", ("assistant", "main assistant", "command centre", "command center",
+        "home", "main screen", "home screen", "jarvis"), "The main JARVIS assistant screen.", "JARVIS"),
+    App("dashboard", "dashboard", "Dashboard", "◉", ("dashboard", "overview"), "Status overview.", "JARVIS"),
+    App("chat", "chat", "Chat", "✦", ("chat", "conversations", "chat history"), "Conversations with JARVIS.", "JARVIS"),
+    App("approvals", "approvals", "Approvals", "⚑", ("approvals", "approval queue", "pending approvals", "requests"),
+        "Pending and past approval requests.", "JARVIS"),
+    App("system", "system", "System Control Centre", "⌁", ("system control centre", "system control center", "system control",
+        "system monitor", "system centre", "system center", "system", "processes", "task manager", "performance",
+        "system performance"), "Processes, applications, Docker, commands and background jobs.", "Applications"),
+    App("files", "files", "File Commander", "▤", ("file commander", "files", "file manager", "my files", "file browser"),
+        "Browse, search, organise and undo file operations.", "Applications"),
+    App("ai-models", "settings", "AI Model Manager", "✧", ("ai model manager", "ai models", "my ai models", "models",
+        "model manager", "ai settings", "ai providers"), "AI providers, models, Auto routing and usage.", "Applications"),
+    App("diagnostics", "diagnostics", "Diagnostics", "✚", ("diagnostics", "health check", "system diagnostics"),
+        "System and JARVIS health checks with fixes.", "Applications"),
+    App("modules", "modules", "Modules", "▣", ("modules", "integrations", "module manager"),
+        "Optional modules: install, configure, health.", "Applications"),
+    App("sideapps", "sideapps", "PS4 Tools", "▥", ("side applications", "side apps", "ps4 tools", "bo2 injector",
+        "arise", "arise rtm", "black ops injector"), "Black Ops 2 Injector and Arise Outfit RTM inside JARVIS.", "Applications"),
+    App("evolution", "evolution", "Evolution Centre", "⧉", ("evolution", "evolution centre", "evolution center",
+        "self development", "upgrades"), "Self-development tasks, extensions and history.", "Applications"),
+    App("agents", "agents", "Agents", "⬡", ("agents", "ai agents", "agent list"), "JARVIS's specialist agents and tools.", "Applications"),
+    App("tasks", "tasks", "Tasks & Notes", "☑", ("tasks", "notes", "to do", "todo", "to-do list"), "Your tasks and notes.", "Personal"),
+    App("calendar", "calendar", "Calendar", "▦", ("calendar", "my calendar", "schedule"), "Your calendar.", "Personal"),
+    App("briefing", "briefing", "Briefing", "☀", ("briefing", "daily briefing", "morning briefing"), "Daily briefing.", "Personal"),
+    App("memory", "memory", "Memory", "◈", ("memory", "memories", "what you remember"), "What JARVIS remembers.", "Personal"),
+    App("market", "market", "Markets & News", "↗", ("markets", "market", "news", "markets and news", "stocks", "crypto"),
+        "Prices, watchlist and headlines.", "Personal"),
+    App("calls", "calls", "Calls", "☏", ("calls", "phone calls", "call log"), "Phone calls.", "Personal"),
+    App("notifications", "notifications", "Notifications", "◔", ("notifications", "alerts"), "Notifications.", "JARVIS"),
+    App("updates", "updates", "Updates", "⟳", ("updates", "update centre", "update center"), "JARVIS updates and rollback.", "JARVIS"),
+    App("settings", "settings", "Settings", "⚙", ("settings", "preferences", "configuration"), "Settings.", "JARVIS"),
+]
+BY_ID = {a.id: a for a in APPS}
+
+# Applications from the side-application brief that are not built yet: named honestly instead of opening a mock-up.
+PLANNED = {
+    "developer studio": "Developer Studio", "dev studio": "Developer Studio", "code editor": "Developer Studio",
+    "network centre": "Network Command Centre", "network center": "Network Command Centre",
+    "network command centre": "Network Command Centre", "network": "Network Command Centre", "my network": "Network Command Centre",
+    "security centre": "Security Centre", "security center": "Security Centre",
+    "media studio": "Media Studio", "database manager": "Database Manager", "databases": "Database Manager",
+    "automation studio": "Automation Studio", "automations": "Automation Studio",
+    "mobile command centre": "Mobile Command Centre", "mobile command center": "Mobile Command Centre",
+}
+
+_open: dict[str, tuple[str, float]] = {}       # device kind -> (app id, since)
+_lock = threading.Lock()
+
+
+def _norm(t: str) -> str:
+    t = t.lower().strip()
+    t = re.sub(r"[^\w\s&'-]", " ", t)
+    t = re.sub(r"^(hey |ok |okay )?jarvis\b", " ", t)
+    t = re.sub(r"\b(please|can you|could you|would you|for me|now|the|my|up)\b", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def find(name: str) -> App | None:
+    """The application a name refers to: exact name/alias first, then the longest alias contained in the text."""
+    n = _norm(name)
+    if not n:
+        return None
+    for a in APPS:
+        if n == a.id or n == _norm(a.name) or n in (_norm(x) for x in a.aliases):
+            return a
+    best = None
+    for a in APPS:
+        for al in (a.name, *a.aliases):
+            k = _norm(al)
+            if k and re.search(rf"\b{re.escape(k)}\b", n) and (best is None or len(k) > best[0]):
+                best = (len(k), a)
+    return best[1] if best else None
+
+
+def planned(name: str) -> str | None:
+    n = _norm(name)
+    return next((v for k, v in sorted(PLANNED.items(), key=lambda kv: -len(kv[0])) if re.search(rf"\b{re.escape(k)}\b", n)), None)
+
+
+OPEN_VERBS = r"(open|pull|show|launch|start|bring|go to|switch to|take me to|display|view)"
+_NAV = r"(sidebar|side bar|navigation|nav|menu|app menu|application menu|apps menu|applications)"
+
+
+def parse(text: str) -> dict | None:
+    """A whole-utterance navigation command, or None (anything else goes to the AI)."""
+    n = _norm(text)
+    if not n or len(n) > 80:
+        return None
+    if re.fullmatch(rf"{OPEN_VERBS}( me)? {_NAV}|{_NAV}( please)?", n):
+        return {"action": "sidebar", "visible": True}
+    if re.fullmatch(rf"(hide|close|dismiss|collapse|put away) {_NAV}", n):
+        return {"action": "sidebar", "visible": False}
+    if re.fullmatch(r"(return|go back|back|go home|get back) to (main )?(assistant|jarvis|home|main screen|command centre|command center)"
+                    r"|(main )?assistant|go home|home screen|main screen", n):
+        return {"action": "open", "app": "assistant"}
+    if re.fullmatch(r"(close|exit|quit|dismiss|leave)( this| current| that)? (application|app|window|page|screen|program)|close (this|it|that)", n):
+        return {"action": "close"}
+    m = re.fullmatch(rf"{OPEN_VERBS}( me)? (.+)", n)
+    if m:
+        # the whole target must be an application name ("files in Downloads" is a question for the AI, not navigation)
+        target = re.sub(r"\s+(app|application|window|page|screen|panel|centre|center)$", "", m.group(m.lastindex)).strip()
+        for a in APPS:
+            names = {_norm(x) for x in (a.name, a.id, *a.aliases)}
+            if target in names or re.sub(r"\s+(app|application)$", "", m.group(m.lastindex)) in names:
+                return {"action": "open", "app": a.id}
+        for k, v in PLANNED.items():
+            if target == k or target == _norm(v):
+                return {"action": "planned", "name": v}
+    return None
+
+
+def navigate(action: dict, client: str) -> str:
+    """Send the navigation to the requesting device kind and return what JARVIS says."""
+    kind = "desktop" if client == "desktop" else "remote"
+    if action["action"] == "sidebar":
+        bus.publish("ui.command", {"client": kind, "action": "sidebar", "visible": action["visible"]})
+        return "Navigation open." if action["visible"] else "Navigation hidden."
+    if action["action"] == "close":
+        cur = current(kind)
+        bus.publish("ui.command", {"client": kind, "action": "open", "app": "assistant", "route": BY_ID["assistant"].route})
+        name = BY_ID[cur].name if cur and cur in BY_ID and cur != "assistant" else None
+        return f"Closed {name}. Back to the main assistant." if name else "You're on the main assistant."
+    if action["action"] == "planned":
+        return (f"{action['name']} isn't built yet – it's planned in the next stages of the side-application work, so "
+                f"there is nothing real to open.")
+    app = BY_ID[action["app"]]
+    if app.desktop_only and kind != "desktop":
+        return f"{app.name} only opens on the desktop."
+    bus.publish("ui.command", {"client": kind, "action": "open", "app": app.id, "route": app.route})
+    return "Back to the main assistant." if app.id == "assistant" else f"Opening {app.name}."
+
+
+def handle(text: str, client: str) -> str | None:
+    action = parse(text)
+    return navigate(action, client) if action else None
+
+
+def set_open(client: str, route: str) -> str | None:
+    kind = "desktop" if client == "desktop" else "remote"
+    app = next((a for a in APPS if a.route == route and a.id != "ai-models"), None)
+    with _lock:
+        _open[kind] = (app.id if app else route, time.time())
+    return app.id if app else None
+
+
+def current(kind: str) -> str | None:
+    with _lock:
+        v = _open.get(kind)
+    return v[0] if v else None
+
+
+def open_apps() -> str:
+    """One line for the AI's live context."""
+    with _lock:
+        items = dict(_open)
+    if not items:
+        return ""
+    parts = [f"{'desktop' if k == 'desktop' else 'iPhone/remote'}: {BY_ID[v[0]].name if v[0] in BY_ID else v[0]}" for k, v in items.items()]
+    return "Open JARVIS application – " + "; ".join(parts)
+
+
+def listing(client: str) -> list[dict]:
+    kind = "desktop" if client == "desktop" else "remote"
+    return [{"id": a.id, "route": a.route, "name": a.name, "icon": a.icon, "group": a.group, "description": a.description}
+            for a in APPS if not (a.desktop_only and kind != "desktop") and a.id != "ai-models"] + \
+           [{"id": "ai-models", "route": "settings", "name": "AI Model Manager", "icon": "✧", "group": "Applications",
+             "description": BY_ID["ai-models"].description}]

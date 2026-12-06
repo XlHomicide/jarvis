@@ -241,16 +241,23 @@ Honesty (strict):
 - Where things are approved: tool actions that say pending_approval → the Approve/Deny buttons (Approvals panel, or above the message box), or the owner types or says "approve" / "deny" (with the request number when several are waiting) – JARVIS handles those words itself, you never receive them. Evolution proposals (create_proposal) → the Evolution page, Proposals list, Approve/Postpone/Reject buttons – typing "approve" does not approve a proposal. Never call implement_proposal until a tool result shows the proposal's status is approved.
 - If the owner cannot find something you pointed to, re-check your own directions first; do not invent a "sync or permission issue" without evidence from a tool result.
 - Before proposing to add a feature, check the capability status below: if it is already integrated, say so instead.
+- JARVIS applications (System Control Centre, File Commander, AI Model Manager, Diagnostics, Modules, PS4 Tools, Evolution, Calendar, …) are opened on the owner's screen with open_jarvis_app; close_jarvis_app returns to the main assistant; jarvis_navigation shows or hides the navigation panel (there is no permanent sidebar). For "open X and tell me Y": open it, then use the normal tools to answer. Developer Studio, Network Command Centre, Security Centre, Media Studio, Database Manager, Automation Studio and Mobile Command Centre are not built yet – say so plainly; never pretend one opened.
 
 --- Live context (changes between requests; everything above stays the same) ---
 Current local time: {datetime.now().strftime('%A %d %B %Y, %H:%M')}. Owner: {name}. Location: {s.get('location_name')}.
 
 Current capability status (live checks):
 {capability_status()}
+{_open_apps_line()}
 
 Long-term memory (relevant entries):
 {mem_text}
 """
+
+
+def _open_apps_line() -> str:
+    from core.intelligence import ui_apps
+    return ui_apps.open_apps()
 
 
 # ---------------------------------------------------------------- main loop
@@ -262,13 +269,18 @@ def chat(text: str, principal: Principal, conversation_id: int | None = None, so
     store_message(cid, "user", text, source)
     from core.intelligence import approval_commands
     decided = approval_commands.handle(text, principal, source, voice)   # "approve" / "deny 41" – no AI involved
+    model_tag = "jarvis:approvals"
+    if decided is None:
+        from core.intelligence import ui_apps
+        decided = ui_apps.handle(text, principal.client)    # "open File Commander", "hide sidebar" – instant, no AI
+        model_tag = "jarvis:interface"
     if decided is not None:
         if speech is not None:
             speech.cid = cid
             speech.feed(decided)
             speech.finish()
-        msg = store_message(cid, "assistant", decided, "jarvis", model="jarvis:approvals")
-        return {"conversation_id": cid, "reply": decided, "message": msg, "actions": [], "model": "jarvis:approvals"}
+        msg = store_message(cid, "assistant", decided, "jarvis", model=model_tag)
+        return {"conversation_id": cid, "reply": decided, "message": msg, "actions": [], "model": model_tag}
     bus.publish("chat.thinking", {"conversation_id": cid, "state": "start"})
     actions: list[dict] = []
     if speech is not None:

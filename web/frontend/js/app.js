@@ -13,7 +13,20 @@ const NAV = [
   ["settings", "⚙", "Settings"],
 ];
 
-const state = { me: null, counts: { approvals: 0, notifications: 0 }, connected: false, current: null, cleanup: null };
+const state = { me: null, counts: { approvals: 0, notifications: 0 }, connected: false, current: null, cleanup: null, apps: null };
+const MY_KIND = isDesktop ? "desktop" : "remote";
+const NAME = Object.fromEntries(NAV.map(([k, , l]) => [k, l]));
+
+// ------------------------------------------------------------------ on-demand navigation (no permanent sidebar)
+function navEl() { return document.getElementById("nav"); }
+function setNav(open) {
+  const nav = navEl(); if (!nav) return;
+  nav.classList.toggle("open", open); nav.setAttribute("aria-hidden", open ? "false" : "true");
+  document.getElementById("navScrim")?.classList.toggle("show", open);
+  if (open) nav.querySelector("a.active, a[data-view]")?.focus({ preventScroll: true });
+}
+function toggleNav() { setNav(!navEl()?.classList.contains("open")); }
+function goApp(route) { setNav(false); if (location.hash !== `#/${route}`) location.hash = `#/${route}`; else route && window.dispatchEvent(new HashChangeEvent("hashchange")); }
 const app = document.getElementById("app");
 
 function bootDone() {
@@ -53,19 +66,42 @@ function shell() {
   const nav = h("nav", { class: "nav", id: "nav" },
     h("div", { class: "brand" }, h("div", { class: "reactor small", id: "navReactor" }, h("div", { class: "ring r1" }), h("div", { class: "ring r2" }), h("div", { class: "ring r3" }), h("div", { class: "core" })),
       h("div", {}, h("b", {}, "JARVIS"), h("small", {}, isDesktop ? "Desktop · Kali" : "Remote access"))),
-    NAV.map(([key, ico, label]) => h("a", { href: `#/${key}`, "data-view": key },
-      h("span", { class: "ico" }, ico), label, h("span", { class: "badge", id: `badge-${key}`, hidden: true }))),
+    h("div", { id: "navList", class: "nav-list" }, NAV.map(([key, ico, label]) => h("a", { href: `#/${key}`, "data-view": key },
+      h("span", { class: "ico" }, ico), label, h("span", { class: "badge", id: `badge-${key}`, hidden: true })))),
     h("div", { class: "spacer" }),
     h("div", { class: "conn" }, h("span", { class: "dot", id: "connDot" }), h("span", { id: "connText" }, "Connecting…")),
     !isDesktop ? h("a", { href: "#", onclick: async (e) => { e.preventDefault(); await post("/api/auth/logout").catch(() => {}); clearToken(); authScreen(); } },
       h("span", { class: "ico" }, "⏻"), "Sign out") : null);
-  const bar = h("div", { class: "mobile-bar" },
-    h("button", { class: "btn icon", onclick: () => nav.classList.toggle("open") }, "☰"), h("b", {}, "JARVIS"),
-    h("div", { class: "right" }, h("a", { href: "#/approvals", class: "btn sm", id: "mApprovals", hidden: true }, "⚑ ", h("span", {})),
+  nav.setAttribute("aria-hidden", "true");
+  const bar = h("div", { class: "mobile-bar topbar" },
+    h("button", { class: "btn icon", id: "navToggle", title: "Navigation (or say \u201copen the sidebar\u201d)", "aria-label": "Show navigation", onclick: toggleNav }, "☰"),
+    h("b", {}, "JARVIS"), h("span", { class: "app-title", id: "appTitle" }),
+    h("div", { class: "right" },
+      h("button", { class: "btn sm", id: "backToAssistant", hidden: true, title: "Return to the main assistant", onclick: () => goApp("command") }, "◎ Assistant"),
+      h("a", { href: "#/approvals", class: "btn sm", id: "mApprovals", hidden: true }, "⚑ ", h("span", {})),
       h("span", { class: "dot", id: "mConn" })));
+  const scrim = h("div", { class: "nav-scrim", id: "navScrim", onclick: () => setNav(false) });
   const main = h("main", { id: "main" });
-  app.replaceChildren(nav, h("div", { style: { display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0 } }, bar, main));
-  nav.addEventListener("click", (e) => { if (e.target.closest("a[data-view]")) nav.classList.remove("open"); });
+  app.replaceChildren(nav, scrim, h("div", { class: "stage" }, bar, main));
+  nav.addEventListener("click", (e) => { if (e.target.closest("a[data-view]")) setNav(false); });
+  loadApps();
+}
+
+// The navigation lists the applications from the shared registry (GET /api/ui/apps), grouped; the built-in list is the fallback.
+async function loadApps() {
+  try {
+    const apps = await get("/api/ui/apps"); state.apps = apps;
+    const list = document.getElementById("navList"); if (!list) return;
+    const groups = {};
+    apps.forEach((a) => (groups[a.group] ||= []).push(a));
+    const seen = new Set();
+    list.replaceChildren(...Object.entries(groups).flatMap(([g, items]) => [h("div", { class: "nav-group" }, g),
+      ...items.filter((a) => { const k = a.route + a.name; if (seen.has(k)) return false; seen.add(k); return true; }).map((a) =>
+        h("a", { href: `#/${a.route}`, "data-view": a.route, title: a.description },
+          h("span", { class: "ico" }, a.icon), a.name, h("span", { class: "badge", id: a.id === "ai-models" ? undefined : `badge-${a.route}`, hidden: true })))]));
+    refreshCounts();
+    const key = state.current; document.querySelectorAll(".nav a[data-view]").forEach((x) => x.classList.toggle("active", x.dataset.view === key));
+  } catch {}
 }
 
 function setBadge(key, n, cls = "") {
@@ -86,6 +122,10 @@ function route() {
   const key = (location.hash.replace(/^#\//, "") || "command").split("?")[0];
   const view = views[key] || views.command;
   document.querySelectorAll(".nav a[data-view]").forEach((a) => a.classList.toggle("active", a.dataset.view === key));
+  const appName = (state.apps || []).find((a) => a.route === key && a.id !== "ai-models")?.name || NAME[key] || "";
+  const t = document.getElementById("appTitle"); if (t) t.textContent = key === "command" ? "" : appName;
+  const back = document.getElementById("backToAssistant"); if (back) back.hidden = key === "command";
+  if (hasToken() || isDesktop) post("/api/ui/state", { route: key }).catch(() => {});
   if (state.cleanup) { try { state.cleanup(); } catch {} state.cleanup = null; }
   const main = document.getElementById("main");
   const root = h("div", { class: "view" });
@@ -128,6 +168,16 @@ bus.on("voice.state", (s) => {
   r.classList.toggle("listening", s === "listening"); r.classList.toggle("speaking", s === "speaking"); r.classList.toggle("thinking", s === "thinking");
 });
 window.addEventListener("hashchange", () => hasToken() || isDesktop ? route() : null);
+// Voice / text navigation ("open File Commander", "hide sidebar", "close this application") – only on the device that asked.
+bus.on("ui.command", (c) => {
+  if (!c || c.client !== MY_KIND) return;
+  if (c.action === "sidebar") setNav(!!c.visible);
+  else if (c.action === "open" && c.route) goApp(c.route);
+});
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && navEl()?.classList.contains("open")) { setNav(false); e.stopPropagation(); }
+  else if ((e.ctrlKey || e.metaKey) && e.key === "\\") { e.preventDefault(); toggleNav(); }
+});
 window.jarvisDesktop?.onCommand?.((cmd) => {               // tray / global shortcut from Electron
   if (cmd === "voice") { location.hash = "#/chat"; setTimeout(() => bus.emit("voice.toggle"), 200); }
   else location.hash = `#/${cmd}`;

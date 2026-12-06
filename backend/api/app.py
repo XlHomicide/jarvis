@@ -515,6 +515,24 @@ def sys_apps(p: Principal = Auth):
     return system.list_apps()
 
 
+@app.get("/api/ui/apps")
+def ui_apps_list(p: Principal = Auth):
+    """The JARVIS applications for the summoned navigation panel (documented in core/intelligence/ui_apps.py)."""
+    from core.intelligence import ui_apps
+    return ui_apps.listing(p.client)
+
+
+class UiState(BaseModel):
+    route: str
+
+
+@app.post("/api/ui/state")
+def ui_state(body: UiState, p: Principal = Auth):
+    """The screen tells JARVIS which application it shows, so the assistant knows the context."""
+    from core.intelligence import ui_apps
+    return {"app": ui_apps.set_open(p.client, body.route[:40])}
+
+
 @app.get("/api/jobs")
 def jobs_list(p: Principal = Auth):
     from core.computer_control import jobs as _jobs
