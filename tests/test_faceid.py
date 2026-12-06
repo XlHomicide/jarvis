@@ -178,3 +178,21 @@ def test_typed_approve_still_cannot_do_privileged_from_phone(env):
     r.execute("root_thing", {}, auth.Principal(username="remoteowner", client="remote"))
     reply = ac.handle("approve", auth.Principal(username="remoteowner", client="remote"), "remote", voice=False)
     assert "Face ID" in reply and ran == []
+
+
+def test_failed_tailnet_lookup_is_retried(monkeypatch):
+    from security import faceid as fid
+    import subprocess as sp
+    fid._tailnet.clear(); fid._tailnet_retry[0] = 0.0
+    outs = [sp.TimeoutExpired("tailscale", 20), type("P", (), {"stdout": '{"CertDomains": ["kali.example.ts.net"]}'})()]
+
+    def run(*a, **k):
+        o = outs.pop(0)
+        if isinstance(o, Exception):
+            raise o
+        return o
+    monkeypatch.setattr(fid.subprocess, "run", run)
+    assert fid.tailnet_name() is None
+    fid._tailnet_retry[0] = 0.0                       # 30 s later
+    assert fid.tailnet_name() == "kali.example.ts.net"
+    fid.reset_for_tests()

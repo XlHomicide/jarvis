@@ -45,19 +45,28 @@ def _schema() -> None:
         sign_count INTEGER NOT NULL DEFAULT 0, name TEXT, rp_id TEXT NOT NULL, created_at REAL NOT NULL, last_used REAL)""")
 
 
+_tailnet_retry: list[float] = [0.0]
+
+
 def tailnet_name() -> str | None:
-    """This computer's tailnet HTTPS name (e.g. kali.tailxxxx.ts.net), from Tailscale; cached."""
-    if not _tailnet:
-        name = None
-        try:
-            out = subprocess.run(["tailscale", "status", "--self", "--json"], capture_output=True, text=True, timeout=10)
-            d = json.loads(out.stdout)
-            certs = d.get("CertDomains") or []
-            name = certs[0] if certs else (d.get("Self", {}).get("DNSName") or "").rstrip(".") or None
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            pass
-        _tailnet.append(name)
-    return _tailnet[0]
+    """This computer's tailnet HTTPS name (e.g. kali.tailxxxx.ts.net), from Tailscale. A found name is cached; a failed
+    lookup (Tailscale slow or down) is retried after 30 s instead of disabling Face ID until the next restart."""
+    if _tailnet and _tailnet[0]:
+        return _tailnet[0]
+    if time.time() < _tailnet_retry[0]:
+        return None
+    name = None
+    try:
+        out = subprocess.run(["tailscale", "status", "--self", "--json"], capture_output=True, text=True, timeout=20)
+        d = json.loads(out.stdout)
+        certs = d.get("CertDomains") or []
+        name = certs[0] if certs else (d.get("Self", {}).get("DNSName") or "").rstrip(".") or None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    _tailnet[:] = [name]
+    if not name:
+        _tailnet_retry[0] = time.time() + 30
+    return name
 
 
 def relying_party(origin: str | None) -> tuple[str, str]:
@@ -252,5 +261,6 @@ def reset_for_tests() -> None:
         _enrol.clear()
         _challenges.clear()
     _tailnet.clear()
+    _tailnet_retry[0] = 0.0
     if os.environ.get("JARVIS_FACEID_TAILNET"):
         _tailnet.append(os.environ["JARVIS_FACEID_TAILNET"])
