@@ -101,6 +101,8 @@ async function loadApps() {
           h("span", { class: "ico" }, a.icon), a.name, h("span", { class: "badge", id: a.id === "ai-models" ? undefined : `badge-${a.route}`, hidden: true })))]));
     refreshCounts();
     const key = state.current; document.querySelectorAll(".nav a[data-view]").forEach((x) => x.classList.toggle("active", x.dataset.view === key));
+    const t = document.getElementById("appTitle"); const nm = apps.find((a) => a.route === key && a.id !== "ai-models")?.name;
+    if (t && key !== "command" && nm) t.textContent = nm;
   } catch {}
 }
 

@@ -3,6 +3,7 @@ import { api, bus, del, get, isDesktop, patch, post, put } from "./api.js";
 import { approveWithFaceId, faceIdCard } from "./faceid.js";
 import { googleCard } from "./google.js";
 import { $, ago, bar, bytes, card, duration, empty, fmtClock, fmtTime, form, h, modal, pill, sparkline, toast } from "./ui.js";
+import * as sysctl from "./sysctl.js";
 import { voice } from "./voice.js";
 import { evolution } from "./evolution.js";
 import { modules } from "./modules.js";
@@ -372,16 +373,17 @@ async function files(root) {
 
 // =================================================================== SYSTEM (processes, apps, docker, services)
 async function system(root) {
-  let tab = "processes"; const body = h("div");
-  const tabs = h("div", { class: "tabs" }, [["processes", "Processes"], ["apps", "Applications"], ["docker", "Docker"], ["terminal", "Command"], ["jobs", "Background jobs"]].map(([t, l]) => h("button", { "data-t": t, onclick: () => { tab = t; render(); } }, l)));
+  let tab = (location.hash.split("?tab=")[1]) || "monitor"; const body = h("div");
+  let gen = 0;                                          // live tabs stop refreshing when the tab or page changes
+  const tabs = h("div", { class: "tabs" }, [["monitor", "Monitor"], ["processes", "Processes"], ["services", "Services"], ["alerts", "Alerts"], ["apps", "Applications"], ["docker", "Docker"], ["terminal", "Command"], ["jobs", "Background jobs"]].map(([t, l]) => h("button", { "data-t": t, onclick: () => { tab = t; render(); } }, l)));
   async function render() {
     tabs.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.t === tab));
-    if (tab === "processes") {
-      const ps = await get("/api/system/processes");
-      set(body, card("Top processes", h("table", { class: "table" }, h("tr", {}, ["PID", "Name", "User", "CPU %", "Mem %", ""].map((x) => h("th", {}, x))),
-        ps.map((p) => h("tr", {}, h("td", { class: "mono" }, p.pid), h("td", {}, p.name), h("td", { class: "muted" }, p.username), h("td", {}, p.cpu_percent?.toFixed(1)), h("td", {}, p.memory_percent),
-          h("td", {}, btn("Close", async () => { await tool("close_application", { name: p.name }); setTimeout(render, 800); }, "sm"))))), btn("⟳", render, "sm")));
-    } else if (tab === "apps") {
+    const my = ++gen, alive = () => my === gen && document.body.contains(body);
+    if (tab === "monitor") await sysctl.monitorTab(body, alive);
+    else if (tab === "processes") await sysctl.processesTab(body, alive);
+    else if (tab === "services") await sysctl.servicesTab(body);
+    else if (tab === "alerts") await sysctl.alertsTab(body);
+    else if (tab === "apps") {
       const apps = await get("/api/system/apps"); const q = h("input", { class: "input", placeholder: "Search applications…" });
       const list = h("div", { class: "grid g4" });
       const draw = () => set(list, ...apps.filter((a) => !q.value || a.name.toLowerCase().includes(q.value.toLowerCase())).slice(0, 120).map((a) =>
@@ -424,7 +426,7 @@ async function system(root) {
       const t = setInterval(() => { if (tab !== "jobs" || !document.body.contains(detail)) return clearInterval(t); if (shownJob) show(shownJob); }, 3000);
     }
   }
-  root.append(head("System control", "Applications, processes, Docker and commands on the Kali machine"), tabs, body);
+  root.append(head("System Control Centre", "Live monitoring, processes, services, alerts, applications, Docker and commands"), tabs, body);
   render();
 }
 

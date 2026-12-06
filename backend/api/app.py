@@ -505,6 +505,42 @@ def sys_history(hours: int = 6, p: Principal = Auth):
     return monitor.history(min(hours, 168))
 
 
+@app.get("/api/system/overview")
+def sys_overview(p: Principal = Auth):
+    """System Control Centre: live metrics, disks and their throughput, network rates, GPU, sensors."""
+    return {"snapshot": monitor.snapshot(), "disks": monitor.disks(), "net": monitor.network_rates(),
+            "gpu": monitor.gpu(), "sensors": monitor.sensors()}
+
+
+@app.get("/api/system/services")
+def sys_services(scope: str = "system", p: Principal = Auth):
+    return monitor.services("user" if scope == "user" else "system")
+
+
+@app.get("/api/system/memory-by-app")
+def sys_memory_by_app(p: Principal = Auth):
+    return monitor.memory_by_app(15)
+
+
+@app.get("/api/system/alerts")
+def sys_alerts(p: Principal = Auth):
+    return monitor.alerts()
+
+
+class Thresholds(BaseModel):
+    cpu: float | None = None
+    mem: float | None = None
+    disk: float | None = None
+
+
+@app.put("/api/system/alerts")
+def sys_set_alerts(body: Thresholds, p: Principal = Auth):
+    try:
+        return monitor.set_thresholds(body.cpu, body.mem, body.disk)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
 @app.get("/api/system/processes")
 def sys_processes(sort: str = "cpu", p: Principal = Auth):
     return system.processes(sort, 30)

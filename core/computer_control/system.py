@@ -167,17 +167,38 @@ def run_argv(argv: list[str], timeout: int = 30) -> tuple[int, str, str]:
 
 
 # ------------------------------------------------------------------ processes / services
+_proc_cache: dict[int, psutil.Process] = {}
+_proc_primed = [0.0]
+
+
 def processes(sort: str = "cpu", limit: int = 25) -> list[dict]:
+    """Processes with real CPU usage: psutil measures CPU between two looks at the same process, so the Process
+    objects are kept between calls; the very first call primes them and measures over half a second."""
+    alive = {}
+    for p in psutil.process_iter():
+        alive[p.pid] = _proc_cache.get(p.pid) if p.pid in _proc_cache and _proc_cache[p.pid].is_running() else p
+    if time.time() - _proc_primed[0] > 60:
+        for p in alive.values():
+            try:
+                p.cpu_percent(None)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+        time.sleep(0.5)
+    _proc_primed[0] = time.time()
+    _proc_cache.clear()
+    _proc_cache.update(alive)
     procs = []
-    for p in psutil.process_iter(["pid", "name", "username", "cpu_percent", "memory_percent", "status"]):
+    for p in alive.values():
         try:
-            procs.append(p.info)
-        except psutil.NoSuchProcess:
-            pass
+            with p.oneshot():
+                mi = p.memory_info()
+                procs.append({"pid": p.pid, "name": p.name(), "username": p.username(), "status": p.status(),
+                              "cpu_percent": round(p.cpu_percent(None), 1), "memory_percent": round(p.memory_percent(), 2),
+                              "rss_mb": round(mi.rss / 2**20, 1)})
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
     key = "cpu_percent" if sort == "cpu" else "memory_percent"
-    procs.sort(key=lambda x: x.get(key) or 0, reverse=True)
-    for p in procs:
-        p["memory_percent"] = round(p.get("memory_percent") or 0, 2)
+    procs.sort(key=lambda x: (x.get(key) or 0, x["rss_mb"]), reverse=True)
     return procs[:limit]
 
 

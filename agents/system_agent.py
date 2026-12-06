@@ -236,3 +236,27 @@ def job_status(a):
                _p(job_id={"type": "integer", "required": True}), risk="moderate")
 def stop_job(a):
     return jobs.stop(int(a["job_id"]))
+
+
+# ------------------------------------------------------------------ System Control Centre (stage 2)
+@registry.tool(S, "why_is_computer_slow", "Measure what is slowing the computer down right now (CPU, disk wait, memory, "
+               "load, temperatures) and return findings backed by numbers, plus the top CPU users and the programs using the most memory.")
+def why_is_computer_slow(a):
+    return monitor.why_slow()
+
+
+@registry.tool(S, "memory_by_app", "Which programs use the most RAM (memory summed per program, e.g. all Chrome processes together).")
+def memory_by_app(a):
+    return monitor.memory_by_app(int(a.get("limit") or 12))
+
+
+@registry.tool(S, "list_services", "List systemd services with their state (failed first), system or --user.",
+               _p(scope={"type": "string", "enum": ["system", "user"]}, only_failed={"type": "boolean"}))
+def list_services(a):
+    rows = monitor.services(a.get("scope") or "system")
+    return [r for r in rows if r["active"] == "failed"] if a.get("only_failed") else rows[:80]
+
+
+@registry.tool(S, "hardware_sensors", "Temperatures, fan speeds, GPU status and disk/network throughput right now.")
+def hardware_sensors(a):
+    return {"sensors": monitor.sensors(), "gpu": monitor.gpu(), "disks": monitor.disks(), "network": monitor.network_rates()}
