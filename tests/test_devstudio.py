@@ -130,3 +130,11 @@ def test_projects_and_endpoints(repo):
     with TestClient(app, client=("127.0.0.1", 5000)) as c:
         assert c.post("/api/dev/recent", json={"path": str(repo)}, headers=h).json()[0] == str(repo)
         assert c.post("/api/dev/recent", json={"path": "/nonexistent-x"}, headers=h).status_code == 400
+
+
+def test_missing_repo_lists_real_projects(repo):
+    ds.remember_project(str(repo))
+    r = registry.execute("git_status", {"path": "~/definitely-not-a-project-xyz"}, DESK)
+    assert not r["ok"] and str(repo) in r["error"]
+    with pytest.raises(FileNotFoundError, match="projects are"):
+        ds.git_status("~/definitely-not-a-project-xyz")

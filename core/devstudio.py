@@ -143,8 +143,15 @@ def write_text(path: str, content: str, expected_hash: str | None = None, create
 
 
 # ------------------------------------------------------------------ git
+def _missing(p: Path) -> FileNotFoundError:
+    known = ", ".join(f"{x['name']} ({x['path']})" for x in projects(4))
+    return FileNotFoundError(f"{p} does not exist. The owner's projects are: {known}")
+
+
 def _repo(path: str) -> Path:
     p = files.resolve(path)
+    if not p.exists():
+        raise _missing(p)
     rc, top, err = _git(p if p.is_dir() else p.parent, "rev-parse", "--show-toplevel", timeout=10)
     if rc != 0:
         raise ValueError(f"{p} is not inside a git repository")

@@ -17,9 +17,12 @@ def _p(required=(), **props):
 
 
 @registry.tool(D, "git_status", "Git status, branch and recent commits of a repository.",
-               _p(path={"type": "string", "description": "Repo path (default: JARVIS itself)"}))
+               _p(path={"type": "string", "description": "Repo path (default: JARVIS itself). Unsure of the path? Call dev_projects first."}))
 def git_status(a):
     repo = resolve(a["path"]) if a.get("path") else ROOT_DIR
+    if not repo.exists():
+        from core import devstudio
+        raise devstudio._missing(repo)
     def g(*args):
         p = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, timeout=30)
         return (p.stdout or p.stderr).strip()
@@ -134,7 +137,8 @@ def _write_risk(*keys, base="moderate"):
     return {"risk": risk, "local_approval_only": lambda a: _in_jarvis(a, *keys) or scoped["local_approval_only"](a)}
 
 
-@registry.tool(D, "dev_projects", "The owner's code projects (git repositories under home and recently opened folders).")
+@registry.tool(D, "dev_projects", "The owner's code projects with their real paths (git repositories under home and recently opened "
+               "folders). Call this before guessing a project's path.")
 def dev_projects(a):
     return ds.projects()
 
