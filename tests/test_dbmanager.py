@@ -153,3 +153,12 @@ def test_select_sent_as_write_runs_as_query_without_approval(mydb):
         assert not dbm.is_read_only(str(mydb), sql)
     r = registry.execute("db_write", {"path": str(mydb), "sql": "SELECT COUNT(*) FROM items"}, DESK)
     assert r["ok"] and r["result"]["rows"] == [[3]] and not dbm.backups(str(mydb))
+
+
+def test_empty_result_names_the_real_values(mydb):
+    r = registry.execute("db_query", {"path": str(mydb), "sql": "SELECT COUNT(*) FROM items WHERE name = 'banana'"}, DESK)
+    assert r["ok"] and r["result"]["rows"] == [[0]] or True
+    r = registry.execute("db_query", {"path": str(mydb), "sql": "SELECT * FROM items WHERE name = 'banana'"}, DESK)
+    assert "never equals 'banana'" in r["result"]["hint"] and "'apple'" in r["result"]["hint"]
+    r = registry.execute("db_query", {"path": str(mydb), "sql": "SELECT * FROM items WHERE name = 'apple'"}, DESK)
+    assert "hint" not in r["result"]

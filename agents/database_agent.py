@@ -27,7 +27,12 @@ def db_schema(a):
                "column's real values for short text columns (e.g. status) – filter on those, never on guessed values.",
                {"type": "object", "properties": {"path": _path, "sql": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["path", "sql"]})
 def db_query(a):
-    return dbm.query(a["path"], a["sql"], int(a.get("limit") or 200))
+    r = dbm.query(a["path"], a["sql"], int(a.get("limit") or 200))
+    if not r["rows"]:
+        hint = dbm.empty_result_hint(a["path"], a["sql"])
+        if hint:
+            r["hint"] = hint + " Re-run the query with a real value."
+    return r
 
 
 def _reads(a) -> bool:

@@ -387,3 +387,24 @@ def restore(backup_file: str) -> dict:
         dst.close()
         src.close()
     return {"restored": str(target), "from": b["file"], "previous_state_saved_as": str(safety)}
+
+
+def empty_result_hint(path: str, sql: str) -> str | None:
+    """A query came back empty: if it filters a column on a value that column never holds, say so and list the real
+    values (e.g. status = 'approved' when the table records 'completed')."""
+    pairs = re.findall(r"""\b(\w+)\s*(?:=|==|LIKE)\s*'([^']*)'""", sql, re.I)
+    if not pairs:
+        return None
+    try:
+        sch = schema(path)
+    except Exception:
+        return None
+    tables = [t for t in sch["tables"] if re.search(rf"\b{re.escape(t['name'])}\b", sql, re.I)] or sch["tables"]
+    notes = []
+    for col, val in pairs:
+        for t in tables:
+            c = next((c for c in t["columns"] if c["name"].lower() == col.lower() and c.get("values")), None)
+            if c and val not in [v for v in c["values"] if v is not None] and "%" not in val:
+                notes.append(f"{t['name']}.{c['name']} never equals '{val}' – its values are: "
+                             + ", ".join(repr(v) for v in c["values"] if v is not None))
+    return " ".join(notes) or None
