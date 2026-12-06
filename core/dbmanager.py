@@ -272,6 +272,33 @@ def query(path: str, sql: str, limit: int = ROW_CAP) -> dict:
             "ms": round((time.time() - t0) * 1000, 1)}
 
 
+def is_read_only(path: str, sql: str) -> bool:
+    """True when the statement only reads: SQLite prepares it (EXPLAIN – nothing runs) on a read-only connection and the
+    authorizer sees no INSERT/UPDATE/DELETE/DDL. Used so a SELECT sent as a 'change' runs as a query without approval."""
+    try:
+        p = check_path(path)
+    except (OSError, DbError, PermissionError):
+        return False
+    writes = []
+    con = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=5)
+    write_actions = {sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE, sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH,
+                     sqlite3.SQLITE_PRAGMA, sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT} | \
+        {getattr(sqlite3, n) for n in dir(sqlite3) if re.match(r"SQLITE_(CREATE|DROP|ALTER)_", n)} | {sqlite3.SQLITE_ALTER_TABLE}
+
+    def auth(action, *rest):
+        if action in write_actions:
+            writes.append(action)
+        return sqlite3.SQLITE_OK
+    con.set_authorizer(auth)
+    try:
+        con.execute("EXPLAIN " + sql.strip().rstrip(";"))
+    except (sqlite3.Error, sqlite3.ProgrammingError, sqlite3.Warning):
+        return False
+    finally:
+        con.close()
+    return not writes
+
+
 # ------------------------------------------------------------------ writes (approved) and backups
 def _backup_dir() -> Path:
     d = settings.data_dir / "db_backups"

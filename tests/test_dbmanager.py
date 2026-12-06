@@ -123,7 +123,7 @@ def test_credential_stores_never_opened(tmp_path):
 
 
 def test_write_tools_need_approval(mydb):
-    assert registry.tools["db_write"].local_approval_only is True and registry.tools["db_restore"].risk == "dangerous"
+    assert registry.tools["db_write"].local_approval_only({"path": str(mydb), "sql": "DELETE FROM items"}) is True and registry.tools["db_restore"].risk == "dangerous"
     assert registry.tools["db_write"].risk({"path": str(mydb), "sql": "x"})[0] == "dangerous"
     r = registry.execute("db_write", {"path": str(mydb), "sql": "DELETE FROM items"}, DESK)
     assert r.get("pending_approval") and dbm.query(str(mydb), "SELECT COUNT(*) FROM items")["rows"] == [[3]]
@@ -142,3 +142,13 @@ def test_endpoints(mydb):
         assert c.get("/api/db/rows", params={"path": str(mydb), "table": "items", "limit": 2}, headers=h).json()["rows"]
         assert c.get("/api/db/schema", params={"path": "/nope.db"}, headers=h).status_code == 400
         assert c.get("/api/db/list", headers=h).json()[0]["jarvis"]
+
+
+def test_select_sent_as_write_runs_as_query_without_approval(mydb):
+    assert dbm.is_read_only(str(mydb), "SELECT name, COUNT(*) FROM items GROUP BY name")
+    assert dbm.is_read_only(str(mydb), "WITH x AS (SELECT 1) SELECT * FROM x")
+    for sql in ("DELETE FROM items", "UPDATE items SET price=0", "WITH x AS (SELECT 1) DELETE FROM items", "DROP TABLE items",
+                "ATTACH DATABASE 'x' AS y", "PRAGMA user_version=2", "nonsense sql"):
+        assert not dbm.is_read_only(str(mydb), sql)
+    r = registry.execute("db_write", {"path": str(mydb), "sql": "SELECT COUNT(*) FROM items"}, DESK)
+    assert r["ok"] and r["result"]["rows"] == [[3]] and not dbm.backups(str(mydb))

@@ -21,13 +21,20 @@ def db_schema(a):
     return dbm.schema(a["path"])
 
 
-@registry.tool(DB, "db_query", "Run ONE read-only SQL query (SELECT / read-only PRAGMA) on an SQLite database; at most 1000 rows, 10 s.",
+@registry.tool(DB, "db_query", "Run ONE read-only SQL query (SELECT / read-only PRAGMA) on an SQLite database; at most 1000 rows, 10 s. "
+               "Use this for every question about data (counts, lookups) – never db_write.",
                {"type": "object", "properties": {"path": _path, "sql": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["path", "sql"]})
 def db_query(a):
     return dbm.query(a["path"], a["sql"], int(a.get("limit") or 200))
 
 
+def _reads(a) -> bool:
+    return dbm.is_read_only(a.get("path", ""), a.get("sql", ""))
+
+
 def _write_risk(a):
+    if _reads(a):
+        return "safe", "The statement only reads – it runs as a normal read-only query."
     try:
         jarvis = dbm.is_jarvis(dbm.check_path(a.get("path", "")))
     except Exception:
@@ -38,8 +45,10 @@ def _write_risk(a):
 @registry.tool(DB, "db_write", "Run ONE modifying SQL statement (INSERT/UPDATE/DELETE, or schema changes on the owner's own databases). "
                "A full backup is taken first and can be restored. Always needs the owner's approval.",
                {"type": "object", "properties": {"path": _path, "sql": {"type": "string"}}, "required": ["path", "sql"]},
-               risk=_write_risk, local_approval_only=True)
+               risk=_write_risk, local_approval_only=lambda a: not _reads(a))
 def db_write(a):
+    if _reads(a):                                    # a SELECT sent as a change: just answer it, no backup or approval
+        return {**dbm.query(a["path"], a["sql"]), "note": "Read-only statement – ran as a query (use db_query for reads)."}
     return dbm.execute_write(a["path"], a["sql"])
 
 
