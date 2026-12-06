@@ -31,3 +31,15 @@ def close_jarvis_app(a, ctx):
                {"type": "object", "properties": {"visible": {"type": "boolean"}}, "required": ["visible"]})
 def jarvis_navigation(a, ctx):
     return {"said": ui_apps.navigate({"action": "sidebar", "visible": bool(a["visible"])}, ctx.principal.client)}
+
+
+@registry.tool(I, "ai_usage_report", "AI Model Manager usage and cost: estimated spend per provider, model and feature for the last "
+               "N days, this month so far with a projection, and the monthly budget. Use for 'how much have I spent on AI', "
+               "'which model costs the most'. Costs are estimates from list prices – say so.",
+               {"type": "object", "properties": {"days": {"type": "integer", "description": "default 30"}}, "required": []})
+def ai_usage_report(a):
+    from core import ai_usage
+    s = ai_usage.summary(int(a.get("days") or 30))
+    return {k: s[k] for k in ("days", "totals", "month", "budget_used")} | {
+        "budget_usd": s["budget"]["monthly_usd"], "by_provider": s["by_provider"], "by_model": s["by_model"][:10],
+        "by_feature": s["by_feature"][:10], "note": s["prices"]["note"], "prices_checked": s["prices"]["checked"]}

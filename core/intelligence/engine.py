@@ -109,6 +109,11 @@ def record_usage(usage: Any, model_name: str, purpose: str, provider_name: str =
         pt += cached + (getattr(usage, "cache_creation_input_tokens", 0) or 0)
     db.insert("api_usage", provider=provider_name, model=model_name, prompt_tokens=pt, completion_tokens=ct,
               purpose=purpose, created_at=now(), cached_tokens=int(cached))
+    try:
+        from core import ai_usage
+        ai_usage.check_budget()          # warns at 80 % / 100 % of the owner's monthly AI budget (never blocks)
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------- conversations

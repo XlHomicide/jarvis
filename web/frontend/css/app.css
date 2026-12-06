@@ -327,3 +327,8 @@ pre.out { background: rgba(0,0,0,.35); border: 1px solid var(--line); border-rad
 .mb-qr img { width: 180px; height: 180px; background: rgba(255,255,255,.04); border-radius: 10px; padding: 6px; }
 .mb-reply { display: grid; gap: 6px; }
 .mb-answer { white-space: pre-wrap; line-height: 1.45; }
+
+/* AI Model Manager – usage & cost */
+.ai-bars { display: flex; align-items: flex-end; gap: 3px; height: 90px; padding: 6px 0; border-bottom: 1px solid var(--line, #1c2a3a); }
+.ai-bar { flex: 1; height: 100%; display: flex; align-items: flex-end; min-width: 4px; }
+.ai-bar span { display: block; width: 100%; background: linear-gradient(180deg, #38d6ff, #1e7fb8); border-radius: 3px 3px 0 0; }

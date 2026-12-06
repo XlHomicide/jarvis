@@ -68,7 +68,7 @@ APPS: list[App] = [
     App("files", "files", "File Commander", "▤", ("file commander", "files", "file manager", "my files", "file browser"),
         "Two-panel file manager: previews, archives, search, properties, organise, undo.", "Applications"),
     App("ai-models", "settings", "AI Model Manager", "✧", ("ai model manager", "ai models", "my ai models", "models",
-        "model manager", "ai settings", "ai providers"), "AI providers, models, Auto routing and usage.", "Applications"),
+        "model manager", "ai settings", "ai providers"), "AI providers, models, Auto routing, usage, cost and budget.", "Applications"),
     App("diagnostics", "diagnostics", "Diagnostics", "✚", ("diagnostics", "health check", "system diagnostics"),
         "System and JARVIS health checks with fixes.", "Applications"),
     App("modules", "modules", "Modules", "▣", ("modules", "integrations", "module manager"),

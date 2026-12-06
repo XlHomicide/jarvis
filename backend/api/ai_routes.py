@@ -226,3 +226,44 @@ def test(c: TestIn, p: Principal = Auth):
     except pv.ProviderError as exc:
         return {"ok": False, "provider": prov.id, "model": c.model, "error": str(exc), "kind": exc.kind,
                 "seconds": round(time.time() - t0, 2)}
+
+
+# ---------------------------------------------------------------- usage and cost (core/ai_usage.py)
+@router.get("/usage")
+def ai_usage_summary(days: int = 30, p: Principal = Auth):
+    from core import ai_usage
+    return ai_usage.summary(days)
+
+
+class BudgetIn(BaseModel):
+    monthly_usd: float | None = None
+
+
+@router.put("/budget")
+def ai_budget(body: BudgetIn, p: Principal = Auth):
+    from core import ai_usage
+    try:
+        b = ai_usage.set_budget(body.monthly_usd)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    audit(p, "ai.budget", {"monthly_usd": body.monthly_usd}, "ok", None, "interface", "safe")
+    ai_usage.check_budget(force=True)
+    return b
+
+
+class PriceIn(BaseModel):
+    model: str
+    input: float | None = None
+    cached: float | None = None
+    output: float | None = None
+
+
+@router.put("/prices")
+def ai_price(body: PriceIn, p: Principal = Depends(local_only)):
+    from core import ai_usage
+    try:
+        r = ai_usage.set_price(body.model, body.input, body.cached, body.output)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    audit(p, "ai.price", {"model": body.model}, "ok", None, "interface", "safe")
+    return r
