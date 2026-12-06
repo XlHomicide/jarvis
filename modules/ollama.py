@@ -8,6 +8,7 @@ so JARVIS's existing engine (chat + tool calling) can use it unchanged when sele
 from __future__ import annotations
 
 import hashlib
+import time
 import shutil
 import subprocess
 
@@ -124,16 +125,30 @@ class Ollama(Module):
         tarball = HOME / asset["name"]
         progress(f"Downloading Ollama {rel['tag_name']} ({asset['size'] // 2**20} MB)")
         h = hashlib.sha256()
-        with httpx.stream("GET", asset["browser_download_url"], follow_redirects=True, timeout=None) as r:
-            r.raise_for_status()
-            done, step = 0, asset["size"] // 10
-            with open(tarball, "wb") as fh:
-                for chunk in r.iter_bytes(1 << 20):
-                    fh.write(chunk)
-                    h.update(chunk)
-                    done += len(chunk)
-                    if done // step != (done - len(chunk)) // step:
-                        progress(f"downloaded {done * 100 // asset['size']}%")
+        done, step, tries = 0, asset["size"] // 10, 0
+        # A stalled connection must not hang the job forever: 60 s without data → reconnect and resume (Range).
+        with open(tarball, "wb") as fh:
+            while done < asset["size"]:
+                try:
+                    hdrs = {"Range": f"bytes={done}-"} if done else {}
+                    with httpx.stream("GET", asset["browser_download_url"], headers=hdrs, follow_redirects=True,
+                                      timeout=httpx.Timeout(30, read=60)) as r:
+                        r.raise_for_status()
+                        if done and r.status_code != 206:
+                            raise ModuleError("Server ignored the resume request – restart the install")
+                        for chunk in r.iter_bytes(1 << 20):
+                            fh.write(chunk)
+                            h.update(chunk)
+                            done += len(chunk)
+                            tries = 0
+                            if done // step != (done - len(chunk)) // step:
+                                progress(f"downloaded {done * 100 // asset['size']}%")
+                except (httpx.TransportError, httpx.HTTPStatusError) as exc:
+                    tries += 1
+                    if tries > 5:
+                        raise ModuleError(f"Download kept failing at {done * 100 // asset['size']}%: {type(exc).__name__}") from None
+                    progress(f"connection stalled at {done * 100 // asset['size']}% – resuming (try {tries}/5)")
+                    time.sleep(5 * tries)
         if h.hexdigest() != digest:
             tarball.unlink(missing_ok=True)
             raise ModuleError(f"SHA-256 mismatch (got {h.hexdigest()[:16]}…, expected {digest[:16]}…) – aborted")
