@@ -505,6 +505,24 @@ def sys_history(hours: int = 6, p: Principal = Auth):
     return monitor.history(min(hours, 168))
 
 
+@app.get("/api/security/overview")
+async def security_overview(fresh: bool = False, p: Principal = Auth):
+    from core import security_centre as sc
+    return await asyncio.to_thread(sc.overview, fresh)
+
+
+@app.get("/api/security/events")
+async def security_events(days: int = 7, p: Principal = Auth):
+    from core import security_centre as sc
+    return await asyncio.to_thread(sc.events, max(1, min(days, 30)), 300)
+
+
+@app.get("/api/security/audit")
+def security_audit(limit: int = 200, risk: str | None = None, source: str | None = None, q: str | None = None, p: Principal = Auth):
+    from core import security_centre as sc
+    return sc.audit(limit, risk, source, q)
+
+
 @app.get("/api/network/overview")
 def net_overview(p: Principal = Auth):
     """Network Command Centre: interfaces with live rates, gateway, DNS, Wi-Fi, Tailscale (read-only)."""

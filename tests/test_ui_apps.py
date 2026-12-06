@@ -28,7 +28,8 @@ PHONE = Principal(username="owner", client="remote")
     ("JARVIS, open Network Centre.", {"action": "open", "app": "network"}),
     ("show me my network", {"action": "open", "app": "network"}),
     ("JARVIS, open Media Studio.", {"action": "planned", "name": "Media Studio"}),
-    ("open the security centre", {"action": "planned", "name": "Security Centre"}),
+    ("open the security centre", {"action": "open", "app": "security"}),
+    ("open database manager", {"action": "planned", "name": "Database Manager"}),
 ])
 def test_commands_understood(text, want):
     assert ui_apps.parse(text) == want

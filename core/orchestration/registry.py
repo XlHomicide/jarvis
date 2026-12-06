@@ -227,4 +227,5 @@ registry.agent("developer", "Developer Agent", "Code analysis, tests, git status
 registry.agent("personal", "Personal Assistant Agent", "Tasks, reminders, notes, calendar, briefings, memory, email, calls.")
 registry.agent("market", "Market Research Agent", "Market prices, watchlists and financial event monitoring. Never trades.")
 registry.agent("interface", "Interface Agent", "Opens and closes JARVIS applications and the on-demand navigation panel.")
+registry.agent("security", "Security Agent", "Security checks, events, audit log and approved fixes.")
 registry.agent("network", "Network Agent", "Interfaces, Wi-Fi, connections, open ports, Tailscale, LAN devices and network diagnostics.")

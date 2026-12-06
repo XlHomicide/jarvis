@@ -50,6 +50,8 @@ APPS: list[App] = [
         "system performance"), "Processes, applications, Docker, commands and background jobs.", "Applications"),
     App("devstudio", "devstudio", "Developer Studio", "⌨", ("developer studio", "dev studio", "code editor", "editor", "ide",
         "developer", "my code", "code"), "Code editor, project files, git, run tasks and AI help.", "Applications"),
+    App("security", "security", "Security Centre", "⛨", ("security centre", "security center", "security", "security check",
+        "audit log", "security events"), "Exposure, logins, sudo, firewall, updates, audit log and approved fixes.", "Applications"),
     App("network", "network", "Network Command Centre", "⇄", ("network command centre", "network command center", "network centre",
         "network center", "network", "my network", "network monitor", "wifi", "wi-fi", "tailscale", "network devices",
         "connections", "open ports"), "Interfaces, Wi-Fi, connections, open ports, LAN devices, Tailscale and diagnostics.", "Applications"),
@@ -81,7 +83,6 @@ BY_ID = {a.id: a for a in APPS}
 
 # Applications from the side-application brief that are not built yet: named honestly instead of opening a mock-up.
 PLANNED = {
-    "security centre": "Security Centre", "security center": "Security Centre",
     "media studio": "Media Studio", "database manager": "Database Manager", "databases": "Database Manager",
     "automation studio": "Automation Studio", "automations": "Automation Studio",
     "mobile command centre": "Mobile Command Centre", "mobile command center": "Mobile Command Centre",
