@@ -47,7 +47,8 @@ _CODE = re.compile(r"\b(code|coding|program|script|function|class|bug|debug|trac
                    r"pytest|syntax|module|install(?:ing)? (?:a )?package|dependency|crash(?:es|ed|ing)?|fix(?:ing)? (?:the|my|this|it))\b")
 _REASON = re.compile(r"\b(plan|planning|design|architect|strategy|compare|comparison|pros and cons|trade-?offs?|analy[sz]e|"
                      r"analysis|evaluate|decide|decision|why does|explain why|step[- ]by[- ]step|roadmap|prove|"
-                     r"reason(?:ing)? about|figure out|work out|best way)\b")
+                     r"reason(?:ing)? about|figure out|work out|best way|database|db|table|records|rows|query|"
+                     r"audit log|statistics|stats)\b")
 _RESEARCH = re.compile(r"\b(summari[sz]e|summary|research|read (?:this|the) (?:document|article|paper|pdf)|"
                        r"long (?:document|article)|literature|sources|in depth|in-depth|report on)\b")
 _CODEISH = re.compile(r"```|Traceback \(most recent|^\s*(def|class|import|from|function|const|let)\s", re.M)

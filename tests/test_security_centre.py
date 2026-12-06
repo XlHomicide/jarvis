@@ -14,10 +14,10 @@ PHONE = Principal(username="owner", client="remote")
 def test_overview_shape_and_score():
     o = sc.overview(fresh=True)
     assert 0 <= o["score"] <= 100 and o["findings"]
-    assert all(f["status"] in ("risk", "warn", "info", "ok") for f in o["findings"])
+    assert all(f["status"] in ("risk", "warn", "info", "ok", "accepted") for f in o["findings"])
     assert any(f["area"] == "JARVIS" and "listens" in f["title"] or "reachable" in f["title"] for f in o["findings"])
     order = [f["status"] for f in o["findings"]]
-    rank = {"risk": 0, "warn": 1, "info": 2, "ok": 3}
+    rank = {"risk": 0, "warn": 1, "accepted": 2, "info": 3, "ok": 4}
     assert order == sorted(order, key=rank.get)
 
 
@@ -90,3 +90,22 @@ def test_endpoints():
         assert isinstance(c.get("/api/security/events", headers=h).json(), list)
         assert isinstance(c.get("/api/security/audit?risk=safe", headers=h).json(), list)
         assert c.get("/api/security/overview").status_code == 401
+
+
+def test_accepted_finding_stays_listed_but_not_scored(monkeypatch):
+    from core.computer_control import network as net
+    monkeypatch.setattr(net, "connections", lambda: {"listening": [], "exposed": [{"port": 80, "program": "nginx", "reachable_from": "all networks", "proto": "tcp"}]})
+    monkeypatch.setattr(net, "tailscale", lambda max_age=0: {"installed": False})
+    before = sc.overview(fresh=True)
+    f = next(x for x in before["findings"] if x["key"] == "port-80")
+    assert f["status"] == "warn"
+    try:
+        sc.accept("port-80", "serves my website")
+        after = sc.overview(fresh=True)
+        g = next(x for x in after["findings"] if x["key"] == "port-80")
+        assert g["status"] == "accepted" and g["accepted_reason"] == "serves my website" and after["score"] == before["score"] + 5
+    finally:
+        sc.unaccept("port-80")
+    with pytest.raises(ValueError):
+        sc.accept("port-80", " ")
+    assert registry.tools["security_accept_finding"].risk == "moderate"

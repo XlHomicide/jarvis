@@ -14,6 +14,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from backend.services import kv
 from core.config import settings
 from database.db import db
 
@@ -160,8 +161,14 @@ def overview(fresh: bool = False) -> dict:
     from core.computer_control import network as net
     findings: list[dict] = []
 
-    def add(area, title, status, detail, fix=None):
-        findings.append({"area": area, "title": title, "status": status, "detail": detail, "fix": fix})
+    accepted = kv.get("security_accepted", {}) or {}
+
+    def add(area, title, status, detail, fix=None, key=None):
+        key = key or re.sub(r"\W+", "-", title.lower())[:60]
+        f = {"area": area, "title": title, "status": status, "detail": detail, "fix": fix, "key": key}
+        if status in ("risk", "warn") and key in accepted:
+            f.update(status="accepted", accepted_reason=accepted[key].get("reason"), was=status, fix=None)
+        findings.append(f)
 
     conns = net.connections()
     jarvis = [x for x in conns["listening"] if x["port"] == settings.port]
@@ -188,7 +195,7 @@ def overview(fresh: bool = False) -> dict:
         risky = x["port"] == 22 and ssh["password_login"].lower() != "no"
         add("Network", f"{name} is reachable from {x['reachable_from']} (port {x['port']})", "risk" if risky else "warn",
             ("Password logins are allowed, so anyone on your network can try to guess the password." if risky else
-             f"Program: {x['program']}. Fine if you use it from other devices; otherwise turn it off."), fix)
+             f"Program: {x['program']}. Fine if you use it from other devices; otherwise turn it off."), fix, key=f"port-{x['port']}")
     if ssh["running"]:
         if ssh["root_login"].lower() == "yes":
             add("SSH", "SSH allows root to log in with a password", "risk", "PermitRootLogin yes in sshd_config.")
@@ -229,7 +236,7 @@ def overview(fresh: bool = False) -> dict:
         add("JARVIS", f"{pend} approval request(s) waiting", "info", "Review them in Approvals.")
     weights = {"risk": 15, "warn": 5}
     score = max(0, 100 - sum(weights.get(f["status"], 0) for f in findings))
-    order = {"risk": 0, "warn": 1, "info": 2, "ok": 3}
+    order = {"risk": 0, "warn": 1, "accepted": 2, "info": 3, "ok": 4}
     findings.sort(key=lambda f: order[f["status"]])
     return {"score": score, "grade": "good" if score >= 85 else "fair" if score >= 65 else "needs attention", "findings": findings,
             "counts": {k: sum(f["status"] == k for f in findings) for k in order}, "ssh": ssh, "firewall": fw,
@@ -294,3 +301,25 @@ def fix_permissions() -> dict:
             os.chmod(p, 0o700 if p.is_dir() else 0o600)
             changed.append(f["path"])
     return {"made_owner_only": changed}
+
+
+def accept(key: str, reason: str) -> dict:
+    """Mark a finding as intended (e.g. a web server that serves the owner's site). It stays listed as 'accepted' but no
+    longer lowers the score. Undo with unaccept."""
+    if not re.fullmatch(r"[a-z0-9-]{1,60}", key or ""):
+        raise ValueError("Invalid finding key")
+    if not (reason or "").strip():
+        raise ValueError("Say why it is intended")
+    acc = dict(kv.get("security_accepted", {}) or {})
+    acc[key] = {"reason": reason.strip()[:200], "ts": time.time()}
+    kv.set("security_accepted", acc)
+    _cache.pop("overview", None)
+    return {"accepted": key, "reason": reason.strip()[:200]}
+
+
+def unaccept(key: str) -> dict:
+    acc = dict(kv.get("security_accepted", {}) or {})
+    acc.pop(key, None)
+    kv.set("security_accepted", acc)
+    _cache.pop("overview", None)
+    return {"unaccepted": key}

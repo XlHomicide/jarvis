@@ -39,3 +39,17 @@ def security_disable_service(a):
 @registry.tool(SEC, "security_fix_permissions", "Make JARVIS's configuration, secrets and data owner-only (chmod 600/700).", risk="dangerous")
 def security_fix_permissions(a):
     return sc.fix_permissions()
+
+
+@registry.tool(SEC, "security_accept_finding", "Mark a Security Centre finding as intended (by its key from security_overview, e.g. "
+               "'port-80' for a web server that serves the owner's site), with the reason. It stays listed but no longer lowers the score.",
+               {"type": "object", "properties": {"key": {"type": "string"}, "reason": {"type": "string"}}, "required": ["key", "reason"]},
+               risk="moderate")
+def security_accept_finding(a):
+    return sc.accept(a["key"], a["reason"])
+
+
+@registry.tool(SEC, "security_unaccept_finding", "Count a previously accepted Security Centre finding again.",
+               {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]})
+def security_unaccept_finding(a):
+    return sc.unaccept(a["key"])

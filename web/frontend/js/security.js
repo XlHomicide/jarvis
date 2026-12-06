@@ -5,8 +5,8 @@ import { ago, card, empty, h, pill, toast } from "./ui.js";
 const set = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
 const btn = (label, onclick, cls = "") => h("button", { class: `btn ${cls}`, onclick }, label);
 const gap = () => h("div", { style: { height: "12px" } });
-const CLS = { risk: "err", warn: "warn", info: "", ok: "ok" };
-const LABEL = { risk: "risk", warn: "warning", info: "info", ok: "ok" };
+const CLS = { risk: "err", warn: "warn", info: "", ok: "ok", accepted: "" };
+const LABEL = { risk: "risk", warn: "warning", info: "info", ok: "ok", accepted: "intended" };
 
 export async function security(root) {
   let tab = (location.hash.split("?tab=")[1]) || "overview", gen = 0;
@@ -40,7 +40,14 @@ async function overview(view, rerender, fresh = false) {
     gap(),
     card("Findings", h("div", { class: "list" }, o.findings.map((f) => h("div", { class: "item" },
       pill(LABEL[f.status], CLS[f.status]),
-      h("div", { class: "grow" }, h("div", { class: "title" }, f.title), f.detail ? h("div", { class: "muted" }, f.detail) : null, h("div", { class: "muted", style: { fontSize: "11px" } }, f.area)),
+      h("div", { class: "grow" }, h("div", { class: "title" }, f.title), f.detail ? h("div", { class: "muted" }, f.detail) : null,
+        f.accepted_reason ? h("div", { class: "muted" }, `Marked as intended: ${f.accepted_reason}`) : null, h("div", { class: "muted", style: { fontSize: "11px" } }, f.area)),
+      f.status === "accepted" ? btn("Count it again", async () => { await post("/api/tools/execute", { tool: "security_unaccept_finding", args: { key: f.key } }); overview(view, rerender, true); }, "sm")
+        : ["risk", "warn"].includes(f.status) ? btn("Intended", async () => {
+          const reason = prompt(`Why is "${f.title}" intended?`); if (!reason) return;
+          const r = await post("/api/tools/execute", { tool: "security_accept_finding", args: { key: f.key, reason } });
+          if (r.ok) overview(view, rerender, true); else toast({ title: r.pending_approval ? `Approval needed (#${r.approval_id})` : "Not saved", body: r.error || r.message || "", level: "warning" });
+        }, "sm") : null,
       f.fix ? btn(f.fix.label, async (e) => {
         e.target.disabled = true;
         const r = await post("/api/tools/execute", { tool: f.fix.tool, args: f.fix.args });
