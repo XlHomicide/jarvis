@@ -52,6 +52,8 @@ APPS: list[App] = [
         "developer", "my code", "code"), "Code editor, project files, git, run tasks and AI help.", "Applications"),
     App("security", "security", "Security Centre", "⛨", ("security centre", "security center", "security", "security check",
         "audit log", "security events"), "Exposure, logins, sudo, firewall, updates, audit log and approved fixes.", "Applications"),
+    App("automation", "automation", "Automation Studio", "⟲", ("automation studio", "automations", "my automations", "automation",
+        "workflows"), "When-this-then-that rules: schedules, thresholds, new files → JARVIS actions.", "Applications"),
     App("database", "database", "Database Manager", "⛁", ("database manager", "databases", "database", "my databases", "sqlite",
         "db manager"), "Browse and query SQLite databases; approved, backed-up changes.", "Applications"),
     App("network", "network", "Network Command Centre", "⇄", ("network command centre", "network command center", "network centre",
@@ -86,7 +88,6 @@ BY_ID = {a.id: a for a in APPS}
 # Applications from the side-application brief that are not built yet: named honestly instead of opening a mock-up.
 PLANNED = {
     "media studio": "Media Studio",
-    "automation studio": "Automation Studio", "automations": "Automation Studio",
     "mobile command centre": "Mobile Command Centre", "mobile command center": "Mobile Command Centre",
 }
 

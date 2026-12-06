@@ -23,6 +23,7 @@ class Scheduler:
         self._task: asyncio.Task | None = None
         self.started_at = time.time()
         self.job_status: dict[str, dict] = {}
+        self._auto: asyncio.Task | None = None          # one automation tick at a time (file triggers keep state)
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._loop(), name="jarvis-scheduler")
@@ -77,6 +78,9 @@ class Scheduler:
             try:
                 if self._every("metrics", 5):
                     await self._run("metrics", monitor.sample_and_store)
+                if self._every("automations", 15) and not (self._auto and not self._auto.done()):
+                    from core import automations
+                    self._auto = asyncio.create_task(self._run("automations", automations.tick))
                 if self._every("reminders", 15):
                     await self._run("reminders", self._deliver_reminders)
                 if kv.get("briefing_enabled", True) and self._daily_at("briefing", kv.get("briefing_time", "07:30")):

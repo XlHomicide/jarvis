@@ -515,6 +515,36 @@ def _dbcall(fn, *args):
         raise HTTPException(400, str(exc))
 
 
+@app.get("/api/automations")
+def automations_list(p: Principal = Auth):
+    from core import automations as au
+    return au.list_all()
+
+
+@app.get("/api/automations/runs")
+def automations_runs(id: int | None = None, limit: int = 50, p: Principal = Auth):
+    from core import automations as au
+    return au.runs(id, min(max(limit, 1), 200))
+
+
+@app.get("/api/automations/tools")
+def automations_tools(p: Principal = Auth):
+    from core import automations as au
+    return au.usable_tools()
+
+
+@app.post("/api/automations/check")
+def automations_check(body: dict, p: Principal = Auth):
+    """Validate a draft and show each step's risk – nothing is saved."""
+    from core import automations as au
+    try:
+        trig = au.validate_trigger(body.get("trigger") or {})
+        steps = au.validate_steps(body.get("steps") or [])
+    except au.AutomationError as exc:
+        raise HTTPException(400, str(exc))
+    return {"trigger": trig, "describe": au.describe(trig), "risks": au.step_risks(steps)}
+
+
 @app.get("/api/db/list")
 async def db_list(p: Principal = Auth):
     from core import dbmanager as dbm

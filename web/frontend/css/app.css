@@ -290,3 +290,15 @@ pre.out { background: rgba(0,0,0,.35); border: 1px solid var(--line); border-rad
 .db-note { font-size: 12px; margin: 4px 0 8px; }
 .db-sql { width: 100%; font-size: 13px; }
 .db-error { color: #ff9aa8; padding: 8px; background: rgba(255,90,110,.08); border-radius: 8px; }
+
+/* ---------------------------------------------------------------- Automation Studio */
+.au { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(360px, 1.1fr); gap: 12px; align-items: start; }
+@media (max-width: 1000px) { .au { grid-template-columns: 1fr; } }
+.au-item { padding: 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px; }
+.au-steps { display: flex; flex-wrap: wrap; gap: 4px; }
+.au-step { font-size: 11px; padding: 2px 6px; border-radius: 6px; background: rgba(56,214,255,.08); }
+.au-field { gap: 2px; font-size: 12px; min-width: 120px; }
+.au-days label { font-size: 12px; display: inline-flex; gap: 3px; align-items: center; margin-right: 6px; }
+.au-stepedit { padding: 8px; border: 1px solid rgba(255,255,255,.08); border-radius: 8px; display: flex; flex-direction: column; gap: 6px; }
+.au-check { padding: 8px; background: rgba(56,214,255,.05); border-radius: 8px; gap: 4px; }
+.input.bad { border-color: #ff5a6e; }

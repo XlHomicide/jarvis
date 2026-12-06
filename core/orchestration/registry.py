@@ -229,4 +229,5 @@ registry.agent("market", "Market Research Agent", "Market prices, watchlists and
 registry.agent("interface", "Interface Agent", "Opens and closes JARVIS applications and the on-demand navigation panel.")
 registry.agent("security", "Security Agent", "Security checks, events, audit log and approved fixes.")
 registry.agent("database", "Database Agent", "Browse and query SQLite databases; approved, backed-up writes.")
+registry.agent("automation", "Automation Agent", "Automation Studio: owner-defined triggers that run tool steps through the approval policy.")
 registry.agent("network", "Network Agent", "Interfaces, Wi-Fi, connections, open ports, Tailscale, LAN devices and network diagnostics.")

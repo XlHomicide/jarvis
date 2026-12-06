@@ -161,6 +161,20 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE api_usage ADD COLUMN cached_tokens INTEGER DEFAULT 0;
     """,
+    # Automation Studio: owner-defined triggers -> tool steps (run through the normal approval policy)
+    """
+    CREATE TABLE automations (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+        trig TEXT NOT NULL, steps TEXT NOT NULL, created_via TEXT NOT NULL DEFAULT 'desktop',
+        created_at REAL NOT NULL, updated_at REAL NOT NULL, state TEXT,
+        last_run REAL, last_status TEXT, run_count INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE automation_runs (
+        id INTEGER PRIMARY KEY, automation_id INTEGER NOT NULL, ts REAL NOT NULL, reason TEXT,
+        status TEXT NOT NULL, steps TEXT, ms INTEGER
+    );
+    CREATE INDEX idx_automation_runs ON automation_runs(automation_id, ts);
+    """,
 ]
 
 
