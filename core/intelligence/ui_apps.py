@@ -48,6 +48,9 @@ APPS: list[App] = [
     App("system", "system", "System Control Centre", "⌁", ("system control centre", "system control center", "system control",
         "system monitor", "system centre", "system center", "system", "processes", "task manager", "performance",
         "system performance"), "Processes, applications, Docker, commands and background jobs.", "Applications"),
+    App("network", "network", "Network Command Centre", "⇄", ("network command centre", "network command center", "network centre",
+        "network center", "network", "my network", "network monitor", "wifi", "wi-fi", "tailscale", "network devices",
+        "connections", "open ports"), "Interfaces, Wi-Fi, connections, open ports, LAN devices, Tailscale and diagnostics.", "Applications"),
     App("files", "files", "File Commander", "▤", ("file commander", "files", "file manager", "my files", "file browser"),
         "Browse, search, organise and undo file operations.", "Applications"),
     App("ai-models", "settings", "AI Model Manager", "✧", ("ai model manager", "ai models", "my ai models", "models",
@@ -77,8 +80,6 @@ BY_ID = {a.id: a for a in APPS}
 # Applications from the side-application brief that are not built yet: named honestly instead of opening a mock-up.
 PLANNED = {
     "developer studio": "Developer Studio", "dev studio": "Developer Studio", "code editor": "Developer Studio",
-    "network centre": "Network Command Centre", "network center": "Network Command Centre",
-    "network command centre": "Network Command Centre", "network": "Network Command Centre", "my network": "Network Command Centre",
     "security centre": "Security Centre", "security center": "Security Centre",
     "media studio": "Media Studio", "database manager": "Database Manager", "databases": "Database Manager",
     "automation studio": "Automation Studio", "automations": "Automation Studio",

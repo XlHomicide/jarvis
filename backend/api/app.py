@@ -505,6 +505,26 @@ def sys_history(hours: int = 6, p: Principal = Auth):
     return monitor.history(min(hours, 168))
 
 
+@app.get("/api/network/overview")
+def net_overview(p: Principal = Auth):
+    """Network Command Centre: interfaces with live rates, gateway, DNS, Wi-Fi, Tailscale (read-only)."""
+    from core.computer_control import network as net
+    return {"interfaces": net.interfaces(), "gateway": net.gateway(), "dns": net.dns_servers(), "wifi": net.wifi(),
+            "tailscale": net.tailscale(max_age=30)}
+
+
+@app.get("/api/network/connections")
+def net_connections(p: Principal = Auth):
+    from core.computer_control import network as net
+    return net.connections()
+
+
+@app.get("/api/network/devices")
+def net_devices(p: Principal = Auth):
+    from core.computer_control import network as net
+    return net.lan_devices(False)
+
+
 @app.get("/api/system/overview")
 def sys_overview(p: Principal = Auth):
     """System Control Centre: live metrics, disks and their throughput, network rates, GPU, sensors."""
