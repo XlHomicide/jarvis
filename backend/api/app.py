@@ -589,6 +589,18 @@ def ui_state(body: UiState, p: Principal = Auth):
     return {"app": ui_apps.set_open(p.client, body.route[:40])}
 
 
+@app.get("/api/system/busy")
+def system_busy(p: Principal = Auth):
+    """Work running inside JARVIS that a restart of the service would kill (module installs/updates, background jobs).
+    Check this before restarting jarvis-core."""
+    from core.computer_control import jobs as _jobs
+    from modules.manager import manager as _mm
+    mods = [{"id": j["id"], "module": j["module"], "action": j["action"], "started": j["started"],
+             "last": (j["log"] or [""])[-1][:160]} for j in list(_mm.jobs.values()) if j["status"] == "running"]
+    bg = [j for j in _jobs.recent(50) if j["status"] == "running"]
+    return {"busy": bool(mods or bg), "module_jobs": mods, "background_jobs": bg}
+
+
 @app.get("/api/jobs")
 def jobs_list(p: Principal = Auth):
     from core.computer_control import jobs as _jobs

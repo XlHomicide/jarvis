@@ -76,3 +76,17 @@ def test_endpoints():
         o = c.get("/api/system/overview", headers=h).json()
         assert {"snapshot", "disks", "net", "gpu", "sensors"} <= set(o)
         assert c.put("/api/system/alerts", json={"disk": 5}, headers=h).status_code == 400
+
+
+def test_busy_reports_running_module_jobs():
+    from backend.api.app import app
+    from core.config import settings
+    from modules.manager import manager
+    h = {"Authorization": f"Bearer {settings.desktop_token}"}
+    manager.jobs["t1"] = {"id": "t1", "module": "anythingllm", "action": "install", "status": "running", "log": ["Copying blob"], "started": 1.0}
+    try:
+        with TestClient(app, client=("127.0.0.1", 5000)) as c:
+            b = c.get("/api/system/busy", headers=h).json()
+        assert b["busy"] and b["module_jobs"][0]["module"] == "anythingllm"
+    finally:
+        manager.jobs.pop("t1", None)
