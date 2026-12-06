@@ -1257,6 +1257,8 @@ from backend.api.google_routes import router as google_router  # noqa: E402
 app.include_router(google_router)
 from backend.api.mobile_routes import router as mobile_router  # noqa: E402
 app.include_router(mobile_router)
+from backend.api.cyber_routes import router as cyber_router  # noqa: E402
+app.include_router(cyber_router)
 
 
 # ------------------------------------------------------------------ static web app

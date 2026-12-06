@@ -195,6 +195,20 @@ MIGRATIONS: list[str] = [
         created_at REAL NOT NULL, updated_at REAL NOT NULL, finished_at REAL
     );
     """,
+    # HexStrike cybersecurity: authorised security-tool runs and assessments (authorization in core/hexstrike.py)
+    """
+    CREATE TABLE hexstrike_runs (
+        id INTEGER PRIMARY KEY, tool TEXT NOT NULL, category TEXT, classification TEXT, target TEXT,
+        status TEXT NOT NULL, summary TEXT, output TEXT, error TEXT, requested_by TEXT, source TEXT,
+        assessment_id INTEGER, ms INTEGER, created_at REAL NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE hexstrike_assessments (
+        id INTEGER PRIMARY KEY, goal TEXT NOT NULL, target TEXT, status TEXT NOT NULL, report TEXT,
+        requested_by TEXT, source TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL
+    );
+    """,
 ]
 
 
