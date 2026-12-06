@@ -52,7 +52,7 @@ APPS: list[App] = [
         "network center", "network", "my network", "network monitor", "wifi", "wi-fi", "tailscale", "network devices",
         "connections", "open ports"), "Interfaces, Wi-Fi, connections, open ports, LAN devices, Tailscale and diagnostics.", "Applications"),
     App("files", "files", "File Commander", "▤", ("file commander", "files", "file manager", "my files", "file browser"),
-        "Browse, search, organise and undo file operations.", "Applications"),
+        "Two-panel file manager: previews, archives, search, properties, organise, undo.", "Applications"),
     App("ai-models", "settings", "AI Model Manager", "✧", ("ai model manager", "ai models", "my ai models", "models",
         "model manager", "ai settings", "ai providers"), "AI providers, models, Auto routing and usage.", "Applications"),
     App("diagnostics", "diagnostics", "Diagnostics", "✚", ("diagnostics", "health check", "system diagnostics"),

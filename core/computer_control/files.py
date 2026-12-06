@@ -462,3 +462,160 @@ def cleanup_recommendations(root: str = "~") -> dict:
     if rb:
         recs.append({"kind": "recycle", "title": "JARVIS recycle bin", "recoverable": rb, "human": human(rb), "items": []})
     return {"recommendations": recs, "note": "Nothing is deleted automatically. Approve items to move them to the recycle bin."}
+
+
+# ------------------------------------------------------------------ File Commander (stage 4)
+import grp  # noqa: E402
+import mimetypes  # noqa: E402
+import pwd  # noqa: E402
+import stat as _stat  # noqa: E402
+import tarfile  # noqa: E402
+
+ARCHIVE_EXTS = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")
+
+
+def places() -> list[dict]:
+    """Quick places for the commander: the usual home folders that exist, the system root and mounted drives."""
+    home = Path.home()
+    out = [{"name": "Home", "path": str(home), "icon": "⌂"}]
+    for name, icon in (("Desktop", "▭"), ("Documents", "▤"), ("Downloads", "↓"), ("Pictures", "▣"), ("Music", "♪"), ("Videos", "▶")):
+        if (home / name).is_dir():
+            out.append({"name": name, "path": str(home / name), "icon": icon})
+    out.append({"name": "Computer (/)", "path": "/", "icon": "⌘"})
+    for base in (Path("/media") / home.name, Path("/run/media") / home.name, Path("/mnt")):
+        try:
+            for d in sorted(base.iterdir()):
+                if d.is_dir() and os.path.ismount(d):
+                    out.append({"name": d.name, "path": str(d), "icon": "⛁", "drive": True})
+        except OSError:
+            pass
+    out.append({"name": "JARVIS recycle bin", "path": str(settings.recycle_dir), "icon": "♻"})
+    return out
+
+
+def info(path: str, max_seconds: float = 10) -> dict:
+    p = resolve(path)
+    st = p.lstat()
+    try:
+        owner = pwd.getpwuid(st.st_uid).pw_name
+    except KeyError:
+        owner = str(st.st_uid)
+    try:
+        group = grp.getgrgid(st.st_gid).gr_name
+    except KeyError:
+        group = str(st.st_gid)
+    out = {"path": str(p), "name": p.name or str(p), "dir": p.is_dir(), "symlink": p.is_symlink(),
+           "target": os.readlink(p) if p.is_symlink() else None, "permissions": _stat.filemode(st.st_mode),
+           "octal": oct(st.st_mode & 0o7777), "owner": owner, "group": group, "modified": st.st_mtime,
+           "accessed": st.st_atime, "changed": st.st_ctime, "writable": os.access(p, os.W_OK),
+           "mime": None if p.is_dir() else (mimetypes.guess_type(p.name)[0] or "application/octet-stream")}
+    if p.is_dir():
+        deadline, size, files_n, dirs_n, complete = time.time() + max_seconds, 0, 0, 0, True
+        for dirpath, dirnames, filenames in os.walk(p):
+            dirs_n += len(dirnames)
+            for f in filenames:
+                files_n += 1
+                try:
+                    size += os.lstat(os.path.join(dirpath, f)).st_size
+                except OSError:
+                    pass
+            if time.time() > deadline:
+                complete = False
+                break
+        out.update(size=size, files=files_n, folders=dirs_n, complete=complete)
+    else:
+        out["size"] = st.st_size
+    out["human"] = human(out["size"])
+    return out
+
+
+def _archive_kind(p: Path) -> str | None:
+    n = p.name.lower()
+    if n.endswith(".zip"):
+        return "zip"
+    return "tar" if n.endswith(ARCHIVE_EXTS) else None
+
+
+def compress(paths: list[str], dest: str, fmt: str = "zip") -> dict:
+    """Pack files/folders into a new archive (never overwrites; undo moves the archive to the recycle bin)."""
+    if not paths:
+        raise ValueError("Nothing to compress")
+    srcs = [resolve(x) for x in paths]
+    for s in srcs:
+        if not s.exists():
+            raise FileNotFoundError(str(s))
+    fmt = "tar.gz" if fmt in ("tar.gz", "tgz", "tar") else "zip"
+    d = resolve(dest)
+    suffix = ".zip" if fmt == "zip" else ".tar.gz"
+    if d.is_dir():
+        d = d / ((srcs[0].name if len(srcs) == 1 else "Archive") + suffix)
+    if d.exists():                                 # "x (1).tar.gz", not "x.tar (1).gz"
+        stem = d.name[: -len(suffix)] if d.name.endswith(suffix) else d.stem
+        tail = suffix if d.name.endswith(suffix) else d.suffix
+        i = 1
+        while (cand := d.with_name(f"{stem} ({i}){tail}")).exists():
+            i += 1
+        d = cand
+    if fmt == "zip":
+        with zipfile.ZipFile(d, "w", zipfile.ZIP_DEFLATED) as z:
+            for s in srcs:
+                if s.is_dir():
+                    for dirpath, _dirs, fnames in os.walk(s):
+                        for f in fnames:
+                            full = Path(dirpath) / f
+                            if not full.is_symlink():
+                                z.write(full, str(full.relative_to(s.parent)))
+                else:
+                    z.write(s, s.name)
+    else:
+        with tarfile.open(d, "w:gz") as t:
+            for s in srcs:
+                t.add(s, arcname=s.name)
+    size = d.stat().st_size
+    _record("copy", srcs[0], d, size=size)
+    return {"archive": str(d), "size": human(size), "items": len(srcs)}
+
+
+def extract(archive: str, dest: str | None = None) -> dict:
+    """Unpack into a NEW folder next to the archive (or inside ``dest``). Members that would land outside that folder
+    (absolute paths, '..', links pointing out, devices) are refused, and the unpacked size must fit on the disk."""
+    a = resolve(archive)
+    kind = _archive_kind(a)
+    if not kind or not a.is_file():
+        raise ValueError(f"{a.name} is not a supported archive ({', '.join(ARCHIVE_EXTS)})")
+    base = resolve(dest) if dest else a.parent
+    stem = a.name
+    for ext in sorted(ARCHIVE_EXTS, key=len, reverse=True):
+        if stem.lower().endswith(ext):
+            stem = stem[: -len(ext)]
+            break
+    out = _unique(base / (stem or "extracted"))
+    free = shutil.disk_usage(base).free
+    if kind == "zip":
+        with zipfile.ZipFile(a) as z:
+            infos = z.infolist()
+            total = sum(i.file_size for i in infos)
+            if total > free * 0.9:
+                raise ValueError(f"Unpacked size {human(total)} doesn't fit ({human(free)} free)")
+            for i in infos:
+                target = (out / i.filename).resolve()
+                if not (target == out.resolve() or out.resolve() in target.parents) or i.filename.startswith("/"):
+                    raise PermissionError(f"Refused: '{i.filename}' would be written outside the folder")
+                if _stat.S_ISLNK(i.external_attr >> 16):
+                    raise PermissionError(f"Refused: '{i.filename}' is a symbolic link")
+            out.mkdir(parents=True)
+            z.extractall(out)
+    else:
+        with tarfile.open(a) as t:
+            members = t.getmembers()
+            total = sum(m.size for m in members)
+            if total > free * 0.9:
+                raise ValueError(f"Unpacked size {human(total)} doesn't fit ({human(free)} free)")
+            out.mkdir(parents=True)
+            try:
+                t.extractall(out, filter="data")       # refuses absolute/'..' paths, outside links and devices
+            except tarfile.FilterError as exc:
+                shutil.rmtree(out, ignore_errors=True)
+                raise PermissionError(f"Refused: {exc}") from exc
+    _record("copy", a, out, size=total)
+    return {"extracted_to": str(out), "items": len(infos) if kind == "zip" else len(members), "size": human(total)}

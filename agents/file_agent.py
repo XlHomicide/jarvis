@@ -126,3 +126,37 @@ def organise_folder(a):
 @registry.tool(F, "cleanup_recommendations", "Analyse storage and recommend safe cleanups (duplicates, temp, old downloads).")
 def cleanup_recommendations(a):
     return files.cleanup_recommendations()
+
+
+# ------------------------------------------------------------------ File Commander (stage 4)
+@registry.tool(F, "file_info", "Properties of a file or folder: size (folders summed), type, permissions, owner, dates.",
+               _p(["path"], path=STR))
+def file_info(a):
+    return files.info(a["path"])
+
+
+@registry.tool(F, "compress_files", "Pack files/folders into a new .zip or .tar.gz archive (never overwrites; undoable).",
+               _p(["paths", "dest"], paths={"type": "array", "items": STR}, dest={"type": "string", "description": "folder or archive path"},
+                  format={"type": "string", "enum": ["zip", "tar.gz"]}), **_scoped("moderate", "dest"))
+def compress_files(a):
+    return files.compress(a["paths"], a["dest"], a.get("format") or "zip")
+
+
+@registry.tool(F, "extract_archive", "Unpack a .zip/.tar(.gz/.bz2/.xz) archive into a new folder next to it (or inside dest). "
+               "Unsafe archives (paths escaping the folder, links out, devices) are refused; undoable.",
+               _p(["archive"], archive=STR, dest=STR), **_scoped("moderate", "archive", "dest"))
+def extract_archive(a):
+    return files.extract(a["archive"], a.get("dest"))
+
+
+@registry.tool(F, "open_in_file_commander", "Show a folder in File Commander on the owner's screen (the device that asked).",
+               _p(["path"], path=STR, panel={"type": "string", "enum": ["left", "right"]}))
+def open_in_file_commander(a, ctx):
+    from urllib.parse import quote
+    from core.events import bus
+    p = files.resolve(a["path"])
+    folder = p if p.is_dir() else p.parent
+    kind = "desktop" if ctx.principal.client == "desktop" else "remote"
+    side = "right" if a.get("panel") == "right" else "left"
+    bus.publish("ui.command", {"client": kind, "action": "open", "app": "files", "route": f"files?{side}={quote(str(folder))}"})
+    return {"shown": str(folder), "panel": side}

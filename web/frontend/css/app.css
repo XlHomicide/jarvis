@@ -207,3 +207,30 @@ pre.out { background: rgba(0,0,0,.35); border: 1px solid var(--line); border-rad
   .cal .day { min-height: 54px; font-size: 11px; } .cal .ev { display: none; } .cal .day.has::after { content: "•"; color: var(--accent); }
   .table { font-size: 12px; } .hide-sm { display: none; }
 }
+
+/* ---------------------------------------------------------------- File Commander */
+.fc-toolbar { gap: 6px; margin-bottom: 10px; }
+.fc-panes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 900px) { .fc-panes { grid-template-columns: 1fr; } .fc-date { display: none; } }
+.fc-panel { display: flex; flex-direction: column; min-width: 0; padding: 10px; outline: 1px solid transparent; }
+.fc-panel.active { outline-color: var(--accent, #38d6ff); }
+.fc-bar { gap: 6px; margin-bottom: 6px; flex-wrap: nowrap; }
+.input.fc-path { flex: 1 1 auto; width: auto; min-width: 0; font-size: 12px; }
+.input.fc-places { width: 120px; flex: 0 0 120px; }
+.input.fc-filter { flex: 1 1 auto; width: auto; min-width: 80px; }
+.fc-crumbs { font-size: 12px; margin: 0 0 6px 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fc-list { height: 58vh; overflow: auto; border-radius: 8px; background: rgba(0,0,0,.18); outline: none; }
+.fc-list.drop { box-shadow: inset 0 0 0 2px var(--accent, #38d6ff); }
+.fc-row { display: grid; grid-template-columns: 22px 1fr 80px 90px; gap: 8px; align-items: center; padding: 4px 8px; cursor: default; user-select: none; font-size: 13px; border-radius: 4px; }
+.fc-row:hover { background: rgba(255,255,255,.04); }
+.fc-row.sel { background: rgba(56,214,255,.16); }
+.fc-row.cur { box-shadow: inset 0 0 0 1px rgba(56,214,255,.6); }
+.fc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-size, .fc-date { text-align: right; font-size: 12px; }
+.fc-ico { text-align: center; opacity: .85; }
+.fc-ico.k-dir { color: #ffb547; } .fc-ico.k-image { color: #2fe39b; } .fc-ico.k-video, .fc-ico.k-audio { color: #a78bfa; } .fc-ico.k-archive { color: #ff7a90; } .fc-ico.k-code { color: #38d6ff; }
+.fc-status { font-size: 12px; margin-top: 6px; }
+.fc-help { font-size: 12px; margin-top: 8px; }
+.fc-menu { position: fixed; z-index: 60; min-width: 220px; background: #0b1426; border: 1px solid rgba(56,214,255,.25); border-radius: 10px; padding: 4px; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+.fc-mi { display: flex; justify-content: space-between; gap: 16px; padding: 7px 10px; border-radius: 6px; font-size: 13px; cursor: pointer; }
+.fc-mi:hover { background: rgba(56,214,255,.12); }

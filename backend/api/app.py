@@ -645,6 +645,35 @@ def files_list(path: str = "~", hidden: bool = False, p: Principal = Auth):
         raise HTTPException(400, str(exc))
 
 
+@app.get("/api/files/places")
+def files_places(p: Principal = Auth):
+    return files.places()
+
+
+@app.get("/api/files/info")
+async def files_info(path: str, p: Principal = Auth):
+    try:
+        return await asyncio.to_thread(files.info, path)
+    except (PermissionError, FileNotFoundError) as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/files/raw")
+def files_raw(path: str, p: Principal = Auth):
+    """Inline file content for File Commander previews (images, PDF, audio, video, text). Same access as download."""
+    import mimetypes
+    f = files.resolve(path)
+    if not f.is_file():
+        raise HTTPException(404)
+    if not os.access(f, os.R_OK):
+        raise HTTPException(403, "Permission denied")
+    mt = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+    if mt in ("text/html", "image/svg+xml", "application/xhtml+xml"):
+        mt = "text/plain"                       # never render HTML/SVG from disk inside the JARVIS origin
+    return FileResponse(f, media_type=mt, headers={"Content-Disposition": "inline", "X-Content-Type-Options": "nosniff",
+                                                    "Content-Security-Policy": "sandbox; default-src 'none'"})
+
+
 @app.get("/api/files/storage")
 def files_storage(p: Principal = Auth):
     return files.storage_overview()

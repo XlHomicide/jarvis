@@ -5,6 +5,7 @@ import { googleCard } from "./google.js";
 import { $, ago, bar, bytes, card, duration, empty, fmtClock, fmtTime, form, h, modal, pill, sparkline, toast } from "./ui.js";
 import * as sysctl from "./sysctl.js";
 import { network } from "./network.js";
+import { commander } from "./commander.js";
 import { voice } from "./voice.js";
 import { evolution } from "./evolution.js";
 import { modules } from "./modules.js";
@@ -313,30 +314,15 @@ async function briefing(root) {
 
 // =================================================================== FILES
 async function files(root) {
-  let path = "~"; let tab = "browse";
+  let path = "~"; let tab = (location.hash.split("?tab=")[1]) || "browse";
   const body = h("div");
-  const tabs = h("div", { class: "tabs" }, [["browse", "Browse"], ["storage", "Storage"], ["cleanup", "Cleanup"], ["duplicates", "Duplicates"], ["history", "History"]].map(([t, l]) =>
+  const tabs = h("div", { class: "tabs" }, [["browse", "Commander"], ["storage", "Storage"], ["cleanup", "Cleanup"], ["duplicates", "Duplicates"], ["history", "History"]].map(([t, l]) =>
     h("button", { "data-t": t, onclick: () => { tab = t; render(); } }, l)));
   async function render() {
     tabs.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.t === tab));
     set(body, card(null, empty("Loading…")));
     if (tab === "browse") {
-      const d = await get(`/api/files/list?path=${encodeURIComponent(path)}`);
-      path = d.path;
-      set(body, card(null, h("div", { class: "col" },
-        h("div", { class: "row wrap" }, btn("↑", () => { path = d.parent; render(); }, "sm"), h("span", { class: "mono grow" }, d.path),
-          btn("+ Folder", async () => { const v = await form("New folder", [{ name: "name", label: "Name" }]); if (v?.name) { await tool("create_folder", { path: `${d.path}/${v.name}` }); render(); } }, "sm"),
-          btn("Organise", async () => { const p = await tool("organise_preview", { path: d.path }); if (!p.ok) return;
-            const ok = await modal(`Organise ${p.result.count} files?`, h("div", { class: "col" }, Object.entries(p.result.summary).map(([k, v]) => h("div", {}, `${k}: ${v}`)), h("div", { class: "muted" }, "Every move can be undone from History.")), [{ label: "Organise" }]);
-            if (ok) { const r = await tool("organise_folder", { path: d.path }); if (r.ok) toast({ title: `${r.result.moved} files organised` }); render(); } }, "sm"),
-          isDesktop ? btn("Open", () => tool("open_url_or_path", { target: d.path }), "sm") : null),
-        h("table", { class: "table" }, h("tr", {}, h("th", {}, "Name"), h("th", { class: "hide-sm" }, "Size"), h("th", { class: "hide-sm" }, "Modified"), h("th", {}, "")),
-          d.items.map((it) => h("tr", {},
-            h("td", {}, h("a", { href: "#", onclick: (e) => { e.preventDefault(); if (it.dir) { path = it.path; render(); } else preview(it); } }, `${it.dir ? "▸ " : ""}${it.name}`)),
-            h("td", { class: "hide-sm muted" }, it.dir ? "—" : bytes(it.size)), h("td", { class: "hide-sm muted" }, ago(it.modified)),
-            h("td", { style: { textAlign: "right", whiteSpace: "nowrap" } },
-              btn("✎", async () => { const v = await form("Rename", [{ name: "n", label: "New name", value: it.name }]); if (v?.n) { await tool("rename_file", { path: it.path, new_name: v.n }); render(); } }, "sm icon"),
-              btn("🗑", async () => { if (await modal("Move to recycle bin?", h("div", { class: "mono" }, it.path), [{ label: "Recycle", class: "danger" }])) { await tool("recycle_file", { path: it.path }); render(); } }, "sm icon")))))))) ;
+      await commander(body, { path, onPath: (p) => { path = p; } });
     } else if (tab === "storage") {
       const [st, an] = await Promise.all([get("/api/files/storage"), get(`/api/files/analyse?path=${encodeURIComponent(path)}`)]);
       const max = an.children[0]?.size || 1;
@@ -368,7 +354,7 @@ async function files(root) {
     const r = await tool("read_document", { path: it.path });
     if (r.ok) modal(it.name, h("pre", { class: "out", style: { maxHeight: "60vh" } }, r.result.text), []);
   }
-  root.append(head("File management", "Every change is logged and reversible where possible"), tabs, body);
+  root.append(head("File Commander", "Two panels, previews, archives and search – every change is logged and reversible where possible"), tabs, body);
   render();
 }
 
