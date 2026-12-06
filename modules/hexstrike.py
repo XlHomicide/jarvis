@@ -10,6 +10,7 @@ only runs the process. The security tools themselves (nmap, nuclei, …) must al
 installer does NOT pull in every security tool."""
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -94,8 +95,14 @@ class HexStrike(Module):
         else:
             progress("Light install: skipping angr/pwntools/mitmproxy/selenium (binary-analysis & proxy tools disabled).")
             heavy = ("angr", "pwntools", "mitmproxy", "selenium", "webdriver-manager")
-            light = [ln.strip() for ln in req.read_text().splitlines()
-                     if ln.strip() and not ln.startswith("#") and not any(ln.lower().startswith(h) for h in heavy)]
+            light = []
+            for ln in req.read_text().splitlines():
+                spec = ln.split("#", 1)[0].strip()          # requirements.txt has inline comments after each pin
+                if not spec:
+                    continue
+                name = re.split(r"[<>=!~;\s]", spec, 1)[0].lower()
+                if name not in heavy:
+                    light.append(spec)
             run_logged([str(py), "-m", "pip", "install", "-q", *light], progress, timeout=1800)
         self._write_unit()
         progress("Installed. Enable and start it from Modules when you want the server running.")
