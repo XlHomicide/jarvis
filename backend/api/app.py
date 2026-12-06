@@ -674,6 +674,25 @@ def files_raw(path: str, p: Principal = Auth):
                                                     "Content-Security-Policy": "sandbox; default-src 'none'"})
 
 
+@app.get("/api/dev/projects")
+async def dev_projects(p: Principal = Auth):
+    from core import devstudio
+    return await asyncio.to_thread(devstudio.projects)
+
+
+class DevProject(BaseModel):
+    path: str
+
+
+@app.post("/api/dev/recent")
+def dev_recent(body: DevProject, p: Principal = Auth):
+    from core import devstudio
+    try:
+        return devstudio.remember_project(body.path)
+    except (NotADirectoryError, PermissionError) as exc:
+        raise HTTPException(400, str(exc))
+
+
 @app.get("/api/files/storage")
 def files_storage(p: Principal = Auth):
     return files.storage_overview()

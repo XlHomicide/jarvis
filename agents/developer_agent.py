@@ -105,3 +105,121 @@ def propose_self_upgrade(a):
 def apply_update(a):
     from updater.manager import updater
     return updater.apply(a.get("branch"), kind="upgrade" if a.get("branch") else "update")
+
+
+# ------------------------------------------------------------------ Developer Studio (stage 5)
+from agents.file_agent import _scoped  # noqa: E402
+from core import devstudio as ds  # noqa: E402
+from core.computer_control import files as _files  # noqa: E402
+
+
+def _in_jarvis(a, *keys) -> bool:
+    for k in keys:
+        if a.get(k):
+            p = _files.resolve(a[k])
+            if p == ROOT_DIR or ROOT_DIR in p.parents:
+                return True
+    return False
+
+
+def _write_risk(*keys, base="moderate"):
+    """Inside home: ``base``. JARVIS's own code: privileged (self-changes go through the tested evolution pipeline, or
+    the owner approves them here). Outside home: privileged."""
+    scoped = _scoped(base, *keys)
+
+    def risk(a):
+        if _in_jarvis(a, *keys):
+            return "dangerous", "Changes JARVIS's own code – needs your approval at the computer."
+        return scoped["risk"](a)
+    return {"risk": risk, "local_approval_only": lambda a: _in_jarvis(a, *keys) or scoped["local_approval_only"](a)}
+
+
+@registry.tool(D, "dev_projects", "The owner's code projects (git repositories under home and recently opened folders).")
+def dev_projects(a):
+    return ds.projects()
+
+
+@registry.tool(D, "read_code_file", "Read a source/text file (content plus a hash needed to save changes safely).",
+               _p(["path"], path={"type": "string"}))
+def read_code_file(a):
+    return ds.read_text(a["path"])
+
+
+@registry.tool(D, "write_code_file", "Save a text/source file. To change an existing file pass expected_hash from read_code_file "
+               "(the save is refused if the file changed meanwhile); create=true makes a new file. The previous version is "
+               "kept and the save can be undone from file history.",
+               _p(["path", "content"], path={"type": "string"}, content={"type": "string"}, expected_hash={"type": "string"},
+                  create={"type": "boolean"}), **_write_risk("path"))
+def write_code_file(a):
+    return ds.write_text(a["path"], a["content"], a.get("expected_hash"), bool(a.get("create")))
+
+
+@registry.tool(D, "git_overview", "Git status of a repository: branch, upstream, changed files (staged/unstaged/untracked), recent commits, branches.",
+               _p(["path"], path={"type": "string"}))
+def git_overview(a):
+    return ds.git_status(a["path"])
+
+
+@registry.tool(D, "git_diff", "The diff of a repository or one file (staged=true for what will be committed).",
+               _p(["path"], path={"type": "string"}, file={"type": "string"}, staged={"type": "boolean"}))
+def git_diff(a):
+    return ds.git_diff(a["path"], a.get("file"), bool(a.get("staged")))
+
+
+@registry.tool(D, "git_stage", "Stage (or unstage=true) files for the next commit.",
+               _p(["path", "files"], path={"type": "string"}, files={"type": "array", "items": {"type": "string"}}, unstage={"type": "boolean"}),
+               **_write_risk("path"))
+def git_stage(a):
+    return ds.git_stage(a["path"], a["files"], bool(a.get("unstage")))
+
+
+@registry.tool(D, "git_commit", "Commit the staged changes with a message (local only – nothing is pushed).",
+               _p(["path", "message"], path={"type": "string"}, message={"type": "string"}), **_write_risk("path"))
+def git_commit(a):
+    return ds.git_commit(a["path"], a["message"])
+
+
+@registry.tool(D, "git_switch_branch", "Switch to a branch, or create it (create=true). Git refuses if uncommitted work would be lost.",
+               _p(["path", "branch"], path={"type": "string"}, branch={"type": "string"}, create={"type": "boolean"}), **_write_risk("path"))
+def git_switch_branch(a):
+    return ds.git_checkout(a["path"], a["branch"], bool(a.get("create")))
+
+
+@registry.tool(D, "git_pull", "Pull the current branch from its upstream (fast-forward only).",
+               _p(["path"], path={"type": "string"}), **_write_risk("path"))
+def git_pull(a):
+    return ds.git_sync(a["path"], "pull")
+
+
+@registry.tool(D, "git_push", "Push the current branch to its remote. Publishes code, so it always needs the owner's approval.",
+               _p(["path"], path={"type": "string"}), risk="dangerous")
+def git_push(a):
+    return ds.git_sync(a["path"], "push")
+
+
+@registry.tool(D, "project_tasks", "Run tasks detected in a project (npm scripts, pytest, make targets, main.py, dotnet, cargo, go).",
+               _p(["path"], path={"type": "string"}))
+def project_tasks(a):
+    return ds.tasks(a["path"])
+
+
+@registry.tool(D, "run_project_task", "Start one of the project's detected tasks (by id from project_tasks) as a background job; "
+               "follow it with job_status.", _p(["path", "task_id"], path={"type": "string"}, task_id={"type": "string"}),
+               **_scoped("moderate", "path"))
+def run_project_task(a):
+    return ds.run_task(a["path"], a["task_id"])
+
+
+@registry.tool(D, "open_in_developer_studio", "Open a project (and optionally a file in it) in Developer Studio on the owner's screen.",
+               _p(["path"], path={"type": "string", "description": "project folder"}, file={"type": "string"}))
+def open_in_developer_studio(a, ctx):
+    from urllib.parse import quote
+    from core.events import bus
+    p = _files.resolve(a["path"])
+    proj = p if p.is_dir() else p.parent
+    f = a.get("file") or (str(p) if p.is_file() else None)
+    ds.remember_project(str(proj))
+    route = f"devstudio?project={quote(str(proj))}" + (f"&file={quote(str(_files.resolve(f)))}" if f else "")
+    kind = "desktop" if ctx.principal.client == "desktop" else "remote"
+    bus.publish("ui.command", {"client": kind, "action": "open", "app": "devstudio", "route": route})
+    return {"opened": str(proj), "file": f}

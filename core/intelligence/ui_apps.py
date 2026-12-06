@@ -48,6 +48,8 @@ APPS: list[App] = [
     App("system", "system", "System Control Centre", "⌁", ("system control centre", "system control center", "system control",
         "system monitor", "system centre", "system center", "system", "processes", "task manager", "performance",
         "system performance"), "Processes, applications, Docker, commands and background jobs.", "Applications"),
+    App("devstudio", "devstudio", "Developer Studio", "⌨", ("developer studio", "dev studio", "code editor", "editor", "ide",
+        "developer", "my code", "code"), "Code editor, project files, git, run tasks and AI help.", "Applications"),
     App("network", "network", "Network Command Centre", "⇄", ("network command centre", "network command center", "network centre",
         "network center", "network", "my network", "network monitor", "wifi", "wi-fi", "tailscale", "network devices",
         "connections", "open ports"), "Interfaces, Wi-Fi, connections, open ports, LAN devices, Tailscale and diagnostics.", "Applications"),
@@ -79,7 +81,6 @@ BY_ID = {a.id: a for a in APPS}
 
 # Applications from the side-application brief that are not built yet: named honestly instead of opening a mock-up.
 PLANNED = {
-    "developer studio": "Developer Studio", "dev studio": "Developer Studio", "code editor": "Developer Studio",
     "security centre": "Security Centre", "security center": "Security Centre",
     "media studio": "Media Studio", "database manager": "Database Manager", "databases": "Database Manager",
     "automation studio": "Automation Studio", "automations": "Automation Studio",
@@ -146,8 +147,9 @@ def parse(text: str) -> dict | None:
             names = {_norm(x) for x in (a.name, a.id, *a.aliases)}
             if target in names or re.sub(r"\s+(app|application)$", "", m.group(m.lastindex)) in names:
                 return {"action": "open", "app": a.id}
+        full = m.group(m.lastindex).strip()
         for k, v in PLANNED.items():
-            if target == k or target == _norm(v):
+            if k in (target, full) or _norm(v) in (target, full):
                 return {"action": "planned", "name": v}
     return None
 

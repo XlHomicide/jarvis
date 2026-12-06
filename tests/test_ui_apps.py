@@ -24,10 +24,11 @@ PHONE = Principal(username="owner", client="remote")
     ("JARVIS, open File Commander.", {"action": "open", "app": "files"}),
     ("JARVIS, show me my AI models.", {"action": "open", "app": "ai-models"}),
     ("open the calendar please", {"action": "open", "app": "calendar"}),
-    ("JARVIS, pull up Developer Studio.", {"action": "planned", "name": "Developer Studio"}),
+    ("JARVIS, pull up Developer Studio.", {"action": "open", "app": "devstudio"}),
     ("JARVIS, open Network Centre.", {"action": "open", "app": "network"}),
     ("show me my network", {"action": "open", "app": "network"}),
     ("JARVIS, open Media Studio.", {"action": "planned", "name": "Media Studio"}),
+    ("open the security centre", {"action": "planned", "name": "Security Centre"}),
 ])
 def test_commands_understood(text, want):
     assert ui_apps.parse(text) == want
@@ -56,7 +57,7 @@ def test_navigation_goes_only_to_the_requesting_device(monkeypatch):
     assert ui_apps.handle("open the sidebar", "desktop") == "Navigation open."
     assert sent[-1] == ("ui.command", {"client": "desktop", "action": "sidebar", "visible": True})
     n = len(sent)
-    assert "isn't built yet" in ui_apps.handle("open developer studio", "desktop") and len(sent) == n    # nothing fake opened
+    assert "isn't built yet" in ui_apps.handle("open media studio", "desktop") and len(sent) == n    # nothing fake opened
 
 
 def test_close_returns_to_assistant_and_names_the_app(monkeypatch):

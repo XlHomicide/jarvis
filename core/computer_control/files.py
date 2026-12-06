@@ -193,6 +193,18 @@ def undo(op_id: int) -> dict:
         dest = settings.recycle_dir / f"{int(time.time() * 1000)}-{p.name}"
         shutil.move(str(p), str(dest))
         result = {"recycled_copy": str(p)}
+    elif kind == "edit":                               # Developer Studio save: put the previous version back
+        p = Path(op["dst"])
+        if p.exists():
+            keep = settings.recycle_dir / f"{int(time.time() * 1000)}-{p.name}"
+            shutil.copy2(p, keep)
+        shutil.copy2(op["recycle_path"], p)
+        result = {"restored_previous_version": str(p)}
+    elif kind == "create":
+        p = Path(op["dst"])
+        dest = settings.recycle_dir / f"{int(time.time() * 1000)}-{p.name}"
+        shutil.move(str(p), str(dest))
+        result = {"recycled_new_file": str(p)}
     elif kind == "mkdir":
         Path(op["dst"]).rmdir()
         result = {"removed_empty_folder": op["dst"]}

@@ -234,3 +234,44 @@ pre.out { background: rgba(0,0,0,.35); border: 1px solid var(--line); border-rad
 .fc-menu { position: fixed; z-index: 60; min-width: 220px; background: #0b1426; border: 1px solid rgba(56,214,255,.25); border-radius: 10px; padding: 4px; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
 .fc-mi { display: flex; justify-content: space-between; gap: 16px; padding: 7px 10px; border-radius: 6px; font-size: 13px; cursor: pointer; }
 .fc-mi:hover { background: rgba(56,214,255,.12); }
+
+/* ---------------------------------------------------------------- Developer Studio */
+.ds { display: grid; grid-template-columns: 270px 1fr; grid-template-rows: minmax(0, 1fr) auto; gap: 12px; height: calc(100vh - 200px); min-height: 560px; }
+.ds-side { grid-row: 1 / span 2; display: flex; flex-direction: column; min-height: 0; padding: 10px; }
+.ds-side-body { overflow: auto; flex: 1; font-size: 13px; }
+.ds-sidetabs, .ds-bottomtabs { gap: 6px; margin-bottom: 8px; }
+.ds-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; padding: 0; overflow: hidden; }
+.ds-bottom { padding: 10px; max-height: 32vh; display: flex; flex-direction: column; min-height: 0; }
+.ds-bottom-body { overflow: auto; display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.ds-proj { width: 360px; max-width: 50vw; }
+@media (max-width: 900px) { .ds { grid-template-columns: 1fr; height: auto; } .ds-side { grid-row: auto; max-height: 40vh; } .ds-main { height: 60vh; } }
+.ds-node { padding: 3px 6px; border-radius: 4px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ds-node:hover { background: rgba(255,255,255,.05); } .ds-node.active { background: rgba(56,214,255,.16); }
+.ds-tabs { display: flex; gap: 2px; align-items: stretch; border-bottom: 1px solid rgba(255,255,255,.08); overflow-x: auto; flex: none; min-height: 36px; }
+.ds-tab { display: flex; gap: 8px; align-items: center; padding: 6px 10px; font-size: 13px; cursor: pointer; white-space: nowrap; opacity: .7; border-bottom: 2px solid transparent; }
+.ds-tab.active { opacity: 1; border-bottom-color: var(--accent, #38d6ff); background: rgba(56,214,255,.06); }
+.ds-x { opacity: .5; } .ds-x:hover { opacity: 1; }
+.ds-tabactions { margin-left: auto; display: flex; gap: 6px; align-items: center; padding: 0 8px; }
+.ds-editor { flex: 1; min-height: 0; display: flex; }
+.ds-editor > .empty { margin: auto; }
+.ds-status { font-size: 12px; padding: 4px 10px; border-top: 1px solid rgba(255,255,255,.08); flex: none; }
+.ds-change { display: flex; gap: 6px; align-items: center; padding: 2px 0; } .ds-change a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-log { padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,.05); }
+.ds-diff { margin: 0; padding: 10px; overflow: auto; flex: 1; font: 12.5px/1.5 ui-monospace, "JetBrains Mono", monospace; }
+.ds-diff .d-add { background: rgba(47,227,155,.12); color: #8ff0c4; } .ds-diff .d-del { background: rgba(255,90,110,.12); color: #ff9aa8; } .ds-diff .d-hunk { color: #a78bfa; }
+.ds-out { min-height: 90px; max-height: 20vh; overflow: auto; margin: 0; }
+.ds-ask-log { overflow: auto; max-height: 18vh; display: flex; flex-direction: column; gap: 6px; }
+.ds-q { align-self: flex-end; background: rgba(56,214,255,.12); padding: 6px 10px; border-radius: 10px; max-width: 80%; }
+.ds-a { background: rgba(255,255,255,.04); padding: 6px 10px; border-radius: 10px; max-width: 95%; font-size: 13px; }
+/* editor */
+.ed { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.ed-body { flex: 1; display: flex; min-height: 0; font: 13px/20px ui-monospace, "JetBrains Mono", "Fira Code", monospace; }
+.ed-gutter { width: 52px; flex: none; text-align: right; padding: 10px 8px 10px 0; color: rgba(255,255,255,.28); white-space: pre; overflow: hidden; user-select: none; background: rgba(0,0,0,.15); }
+.ed-scroll { position: relative; flex: 1; min-width: 0; }
+.ed-hl, .ed-ta { position: absolute; inset: 0; margin: 0; padding: 10px 12px; font: inherit; white-space: pre; overflow: auto; tab-size: 4; border: 0; }
+.ed-hl { pointer-events: none; color: #d6e4f0; overflow: hidden; }
+.ed-ta { color: transparent; background: transparent; caret-color: #38d6ff; resize: none; outline: none; }
+.ed-ta::selection { background: rgba(56,214,255,.28); color: transparent; }
+.ed-find { display: flex; gap: 6px; align-items: center; padding: 6px 8px; border-bottom: 1px solid rgba(255,255,255,.08); }
+.ed-find .input { width: 180px; }
+.t-kw { color: #c792ea; } .t-str { color: #c3e88d; } .t-com { color: #637777; font-style: italic; } .t-num { color: #f78c6c; } .t-fn { color: #82aaff; }

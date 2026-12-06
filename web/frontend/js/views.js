@@ -6,6 +6,7 @@ import { $, ago, bar, bytes, card, duration, empty, fmtClock, fmtTime, form, h, 
 import * as sysctl from "./sysctl.js";
 import { network } from "./network.js";
 import { commander } from "./commander.js";
+import { devstudio } from "./devstudio.js";
 import { voice } from "./voice.js";
 import { evolution } from "./evolution.js";
 import { modules } from "./modules.js";
@@ -347,7 +348,7 @@ async function files(root) {
       const items = await get("/api/files/history");
       set(body, card("File operations", items.length ? h("table", { class: "table" }, h("tr", {}, ["Op", "Source", "Destination", "When", ""].map((x) => h("th", {}, x))),
         items.map((o) => h("tr", {}, h("td", {}, pill(o.op)), h("td", { class: "mono" }, o.src || ""), h("td", { class: "mono hide-sm" }, o.dst || o.recycle_path || ""), h("td", { class: "muted" }, ago(o.created_at)),
-          h("td", {}, o.undone ? pill("undone") : ["recycle", "move", "rename", "copy", "mkdir"].includes(o.op) ? btn("Undo", async () => { await tool("undo_file_operation", { op_id: o.id }); render(); }, "sm") : null)))) : empty("No operations yet")));
+          h("td", {}, o.undone ? pill("undone") : ["recycle", "move", "rename", "copy", "mkdir", "edit", "create"].includes(o.op) ? btn("Undo", async () => { await tool("undo_file_operation", { op_id: o.id }); render(); }, "sm") : null)))) : empty("No operations yet")));
     }
   }
   async function preview(it) {
@@ -632,4 +633,4 @@ async function settings(root) {
   root.append(head("Settings", "", btn("Save preferences", save, "primary")), prefs, ai, fid, goo, h("div", { class: "grid g2", style: { marginTop: "16px" } }, secrets, pw));
 }
 
-export const views = { dashboard, chat, approvals, tasks, calendar, briefing, files, system, network, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution, modules, command, sideapps };
+export const views = { dashboard, chat, approvals, tasks, calendar, briefing, files, system, network, devstudio, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution, modules, command, sideapps };
