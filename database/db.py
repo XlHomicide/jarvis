@@ -186,6 +186,15 @@ MIGRATIONS: list[str] = [
         jti TEXT, device TEXT, origin TEXT, created_at REAL NOT NULL, last_ok REAL, failures INTEGER NOT NULL DEFAULT 0
     );
     """,
+    # Serious Mode build missions: autonomous plan → build → test → review → report, persisted across restarts
+    """
+    CREATE TABLE serious_missions (
+        id INTEGER PRIMARY KEY, title TEXT NOT NULL, goal TEXT NOT NULL, status TEXT NOT NULL, phase TEXT NOT NULL,
+        path TEXT, spec TEXT, iteration INTEGER NOT NULL DEFAULT 0, budget_usd REAL NOT NULL, deadline REAL NOT NULL,
+        requested_by TEXT, source TEXT, log TEXT NOT NULL DEFAULT '', report TEXT, tests_passed INTEGER,
+        created_at REAL NOT NULL, updated_at REAL NOT NULL, finished_at REAL
+    );
+    """,
 ]
 
 

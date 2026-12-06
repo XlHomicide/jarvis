@@ -37,7 +37,12 @@ def dev_selection(escalate: bool = False) -> tuple[str, str]:
     when the default is Auto (any configured provider); otherwise the OpenAI dev models as before. ``escalate``
     switches to a stronger reasoning model after repeated identical failures."""
     from backend.services import kv
+    from core import serious_mode
     from core.intelligence import providers, router
+    if serious_mode.active():          # Serious Mode: strongest code model, strongest reasoning model on escalation
+        cands = router.candidates("reasoning" if escalate else "code")
+        if cands:
+            return cands[0]
     own = providers.parse((kv.get("agent_models", {}) or {}).get("evolution"))
     if own and not escalate:
         return own
@@ -75,9 +80,13 @@ def call_json(pid: str, model: str, prompt: str, system: str, purpose: str, max_
     """One JSON-only completion from any configured provider (no tools)."""
     from core.intelligence import providers
     if pid == "openai":
+        from core import serious_mode
         from core.intelligence.engine import client, record_usage
+        msgs = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
+        providers.spend_guard(pid, model, msgs, None, max_tokens)
+        extra = {"reasoning_effort": serious_mode.effort(pid, model)} if serious_mode.active() and re.match(r"(gpt-5|o\d)", model) else {}
         resp = client().chat.completions.create(model=model, response_format={"type": "json_object"}, max_completion_tokens=max_tokens,
-                                                messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}])
+                                                messages=msgs, **extra)
         record_usage(resp.usage, model, purpose)
         return _parse_json(resp.choices[0].message.content or "{}")
     r = providers.get(pid).round(model, [{"role": "system", "content": system + "\nReply with one JSON object only."},

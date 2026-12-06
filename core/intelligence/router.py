@@ -112,7 +112,9 @@ def candidates(task: str) -> list[tuple[str, str]]:
 def route(conversation_id: int | None, text: str) -> Route:
     from backend.services import kv
     from core.intelligence import providers
-    task = classify(text)
+    from core import serious_mode
+    serious = serious_mode.active()
+    task = serious_mode.serious_task(classify(text)) if serious else classify(text)
     cands = candidates(task)
     if not cands:
         raise providers.ProviderError("Auto has no configured AI provider to choose from (Settings → API keys).", "not_configured")
@@ -120,13 +122,14 @@ def route(conversation_id: int | None, text: str) -> Route:
     prev = providers.parse(state.get("spec")) if state else None
     fresh = bool(state) and time.time() - state.get("at", 0) < STICKY_S
     pid, model = cands[0]
-    reason = f"Auto: {LABEL[task]} → strongest available"
+    reason = (f"Serious Mode: {LABEL[task]} → strongest available, effort {serious_mode.effort_preview((pid, model))}"
+              if serious else f"Auto: {LABEL[task]} → strongest available")
     if prev and fresh and TIER[task] <= TIER.get(state.get("task", "quick"), 0) and prev != (pid, model):
         # ongoing task: keep its (equal or stronger) model rather than switching mid-task
         if providers.get(prev[0]).configured()[0]:
             pid, model = prev
             task = state.get("task", task)
-            reason = f"Auto: kept for the ongoing {LABEL[task]}"
+            reason = f"{'Serious Mode' if serious else 'Auto'}: kept for the ongoing {LABEL[task]}"
             cands = [prev] + [c for c in cands if c != prev]
     switched = bool(prev) and prev != (pid, model)
     return Route(pid, model, task, reason, cands, switched)
@@ -145,6 +148,9 @@ def remember(conversation_id: int | None, r: Route, used: tuple[str, str]) -> No
 
 def is_auto(conversation_id: int | None) -> bool:
     from backend.services import kv
+    from core import serious_mode
+    if serious_mode.active():          # Serious Mode always picks the strongest model per task (and says which)
+        return True
     if conversation_id is not None:
         own = (kv.get("ai_conversation_models", {}) or {}).get(str(conversation_id))
         if own:

@@ -107,10 +107,13 @@ def record_usage(usage: Any, model_name: str, purpose: str, provider_name: str =
     cached = (getattr(details, "cached_tokens", 0) if details else 0) or getattr(usage, "cache_read_input_tokens", 0) or 0
     if provider_name == "anthropic":     # Claude reports cached / newly cached input separately from input_tokens
         pt += cached + (getattr(usage, "cache_creation_input_tokens", 0) or 0)
+    from core import ai_usage as _au
+    tag = _au.usage_tag.get()
     db.insert("api_usage", provider=provider_name, model=model_name, prompt_tokens=pt, completion_tokens=ct,
-              purpose=purpose, created_at=now(), cached_tokens=int(cached))
+              purpose=f"{tag}|{purpose}" if tag else purpose, created_at=now(), cached_tokens=int(cached))
     try:
         from core import ai_usage
+        ai_usage._month_cache[0] = 0.0       # next hard-limit check recomputes this month's spend
         ai_usage.check_budget()          # warns at 80 % / 100 % of the owner's monthly AI budget (never blocks)
     except Exception:
         pass
@@ -275,11 +278,20 @@ def chat(text: str, principal: Principal, conversation_id: int | None = None, so
     from core.intelligence import approval_commands
     decided = approval_commands.handle(text, principal, source, voice)   # "approve" / "deny 41" – no AI involved
     model_tag = "jarvis:approvals"
+    lead = ""                                   # "Serious Mode activated…" spoken before the rest of a combined request
+    if decided is None:
+        from core.intelligence import serious_commands
+        sc = serious_commands.handle(text, principal)        # "Serious Mode" / "Normal Mode" / status – instant, no AI
+        if sc and not sc[1]:
+            decided, model_tag = sc[0], "jarvis:serious"
+        elif sc:
+            lead, text = sc[0], sc[1]
     if decided is None:
         from core.intelligence import ui_apps
         decided = ui_apps.handle(text, principal.client)    # "open File Commander", "hide sidebar" – instant, no AI
         model_tag = "jarvis:interface"
     if decided is not None:
+        decided = f"{lead}\n\n{decided}" if lead else decided
         if speech is not None:
             speech.cid = cid
             speech.feed(decided)
@@ -290,6 +302,8 @@ def chat(text: str, principal: Principal, conversation_id: int | None = None, so
     actions: list[dict] = []
     if speech is not None:
         speech.cid = cid
+        if lead:
+            speech.feed(lead + " ")
     from core.intelligence import providers
     used = active_model(cid)
     info: dict = {}
@@ -310,14 +324,24 @@ def chat(text: str, principal: Principal, conversation_id: int | None = None, so
     finally:
         bus.publish("chat.thinking", {"conversation_id": cid, "state": "end"})
     if speech is not None:
-        if not speech.fed:                 # non-streamed reply (error text, tool limit, local model): speak it whole
+        if not getattr(speech, "streamed", False):   # non-streamed reply (error text, tool limit, local model): speak it whole
             speech.feed(reply)
         speech.finish()
     used = info.get("used", used)
+    review = None
+    from core import serious_mode
+    if info.get("used") and serious_mode.should_review(reply, info.get("route"), actions):
+        review = serious_mode.review_reply(text, reply, info["used"])     # a different model checks important answers
+        if review.get("revised"):
+            store_message(cid, "assistant", reply, "jarvis", model=used, route=info.get("route"))
+            reply = (f"Independent review by {review['reviewer']} found {len(review['issues'])} issue(s) – corrected answer:\n\n"
+                     f"{review['revised']}")
+    if lead:
+        reply = f"{lead}\n\n{reply}"
     msg = store_message(cid, "assistant", reply, "jarvis", model=used, route=info.get("route"))
     _maybe_title(cid, text)
     return {"conversation_id": cid, "reply": reply, "message": msg, "actions": actions, "model": used,
-            "route": info.get("route")}
+            "route": info.get("route"), "review": review}
 
 
 def _model_round(prov, m: str, messages: list, tools: list, cid: int, speech, native: dict, stream: bool):
@@ -337,6 +361,8 @@ def _model_round(prov, m: str, messages: list, tools: list, cid: int, speech, na
             speech.feed(t)
 
     r = prov.round(m, messages, tools, on_text=on_text if stream else None, on_tools=on_tools, native=native)
+    if state["shown"] and not r.calls and speech is not None:
+        speech.streamed = True
     if r.calls:
         if state["shown"]:
             bus.publish("chat.delta", {"conversation_id": cid, "reset": True})
@@ -373,8 +399,18 @@ def _run_loop(cid: int, text: str, principal: Principal, source: str, actions: l
         s += f"\nYou are currently running on {prov_.name}, model {m_}"
         s += f" (chosen automatically – {reason})." if auto else "."
         s += " If asked which model you are, say exactly that."
+        from core import serious_mode
+        if serious_mode.active():
+            s += ("\nSERIOUS MODE IS ACTIVE. Priorities, in order: accuracy, completeness, reliability, security, code quality, "
+                  "thorough testing, performance, presentation. Do not rush: check facts with tools instead of guessing, think "
+                  "through edge cases, verify before claiming something works, and say plainly what you could not verify. "
+                  "For substantial planning, architecture, analysis or design questions call serious_collaborate so specialist "
+                  "models plan, challenge and review the answer. For 'build an application/project' requests call "
+                  "serious_build_start (an autonomous, tested, reviewed build that can run overnight). Never claim maximum "
+                  "performance for anything the configuration could not provide (serious_mode_status lists the limits).")
         if voice:
-            s += "\nThis reply will be spoken aloud: keep it short, natural, no markdown or lists."
+            s += ("\nThis reply will be spoken aloud: no markdown or lists; natural sentences."
+                  + (" Be complete but compact." if serious_mode.active() else " Keep it short."))
         t = registry.schemas()
         if pid_ == "ollama":
             t = select_tools(t, text)
@@ -389,12 +425,13 @@ def _run_loop(cid: int, text: str, principal: Principal, source: str, actions: l
     pid, m = queue.pop(0)
     prov, sys, tools = setup(pid, m)
     native: dict = {}
-    for _ in range(MAX_TOOL_ROUNDS):
+    from core import serious_mode
+    for _ in range(serious_mode.tool_rounds()):
         messages = [{"role": "system", "content": sys}, *history(cid)]
         try:
             content, tcs = _model_round(prov, m, messages, tools, cid, speech, native, prov.streams_tools)
         except providers.ProviderError as exc:
-            if not auto or not queue or exc.kind == "refusal":
+            if not auto or not queue or exc.kind in ("refusal", "budget"):
                 raise
             failures.append(f"{prov.name} {m} failed ({exc.kind})")
             bus.publish("chat.delta", {"conversation_id": cid, "reset": True})

@@ -27,6 +27,13 @@ class Scheduler:
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._loop(), name="jarvis-scheduler")
+        import os
+        if os.environ.get("JARVIS_SANDBOX") != "1":      # Serious Mode build missions carry on after a restart (overnight)
+            try:
+                from core import serious_builds
+                serious_builds.resume_all()
+            except Exception as exc:
+                print(f"serious build resume failed: {exc}")
 
     async def stop(self) -> None:
         if self._task:

@@ -71,7 +71,9 @@ def list_screenshots(a):
                _p(["prompt"], prompt=S, size={"type": "string", "enum": ["1024x1024", "1536x1024", "1024x1536"]},
                   quality={"type": "string", "enum": ["low", "medium", "high"]}), risk="moderate")
 def generate_image(a):
-    return media.generate_image(a["prompt"], a.get("size") or "1024x1024", a.get("quality") or "medium")
+    from core import serious_mode
+    default = serious_mode.settings()["image_quality"] if serious_mode.active() else "medium"
+    return media.generate_image(a["prompt"], a.get("size") or "1024x1024", a.get("quality") or default)
 
 
 @registry.tool(M, "convert_media", "Convert a media file to another format (audio: mp3 wav ogg flac m4a opus; video: mp4 webm mkv "

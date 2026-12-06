@@ -267,3 +267,88 @@ def ai_price(body: PriceIn, p: Principal = Depends(local_only)):
         raise HTTPException(400, str(exc))
     audit(p, "ai.price", {"model": body.model}, "ok", None, "interface", "safe")
     return r
+
+
+class HardLimitIn(BaseModel):
+    hard_limit_usd: float | None = None
+
+
+@router.put("/hard-limit")
+def ai_hard_limit(body: HardLimitIn, p: Principal = Depends(local_only)):
+    """A monthly limit that paid AI calls never exceed. Desktop only: a phone can't raise the spending ceiling."""
+    from core import ai_usage
+    try:
+        b = ai_usage.set_hard_limit(body.hard_limit_usd)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    audit(p, "ai.hard_limit", {"hard_limit_usd": body.hard_limit_usd}, "ok", None, "interface", "moderate")
+    return b
+
+
+# ---------------------------------------------------------------- Serious Mode (core/serious_mode.py)
+@router.get("/serious")
+def serious_status(p: Principal = Auth):
+    from core import serious_builds, serious_mode
+    return {**serious_mode.status(), "missions": serious_builds.listing(10)}
+
+
+class SeriousIn(BaseModel):
+    on: bool
+
+
+@router.post("/serious")
+def serious_set(body: SeriousIn, p: Principal = Auth):
+    from core import serious_mode
+    via = p.client if p.client in ("desktop", "remote") else "system"
+    r = serious_mode.activate(p.username, via) if body.on else serious_mode.deactivate(p.username, via)
+    return {"on": r["on"], "message": r["message"]}
+
+
+class SeriousSettingsIn(BaseModel):
+    review: bool | None = None
+    collaboration: bool | None = None
+    max_tool_rounds: int | None = None
+    max_output_tokens: int | None = None
+    mission_budget_usd: float | None = None
+    mission_hours: int | None = None
+    max_iterations: int | None = None
+    image_quality: str | None = None
+
+
+@router.put("/serious/settings")
+def serious_settings(body: SeriousSettingsIn, p: Principal = Auth):
+    from core import serious_mode
+    changes = body.model_dump(exclude_none=True)
+    if not p.is_local and "mission_budget_usd" in changes and changes["mission_budget_usd"] > serious_mode.settings()["mission_budget_usd"]:
+        raise HTTPException(403, "Raising the mission budget is done on the desktop.")
+    try:
+        r = serious_mode.set_settings(**changes)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    audit(p, "serious_mode.settings", changes, "ok", None, "interface", "safe")
+    return r
+
+
+@router.get("/serious/missions/{mid}")
+def serious_mission(mid: int, p: Principal = Auth):
+    from core import serious_builds
+    m = serious_builds.get(mid)
+    if not m:
+        raise HTTPException(404, "No such mission")
+    return m
+
+
+@router.post("/serious/missions/{mid}/stop")
+def serious_mission_stop(mid: int, p: Principal = Auth):
+    from core import serious_builds
+    try:
+        return serious_builds.stop(mid)
+    except serious_builds.MissionError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@router.get("/serious/state")
+def serious_state(p: Principal = Auth):
+    """Light state for the top-bar indicator."""
+    from core import serious_builds, serious_mode
+    return {**serious_mode.state(), "mission": serious_builds.running()}

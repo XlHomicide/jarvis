@@ -332,3 +332,11 @@ pre.out { background: rgba(0,0,0,.35); border: 1px solid var(--line); border-rad
 .ai-bars { display: flex; align-items: flex-end; gap: 3px; height: 90px; padding: 6px 0; border-bottom: 1px solid var(--line, #1c2a3a); }
 .ai-bar { flex: 1; height: 100%; display: flex; align-items: flex-end; min-width: 4px; }
 .ai-bar span { display: block; width: 100%; background: linear-gradient(180deg, #38d6ff, #1e7fb8); border-radius: 3px 3px 0 0; }
+
+/* Serious Mode indicator */
+.serious-pill { font-size: 11px; letter-spacing: .5px; opacity: .7; }
+.serious-pill.on { opacity: 1; color: #ffcf5a; border-color: #ffb547; background: rgba(255, 181, 71, .12); font-weight: 700;
+  box-shadow: 0 0 12px rgba(255, 181, 71, .35); animation: seriousGlow 2.4s ease-in-out infinite; }
+@keyframes seriousGlow { 50% { box-shadow: 0 0 20px rgba(255, 181, 71, .6); } }
+body.serious .topbar { border-bottom-color: rgba(255, 181, 71, .45); }
+.sm-log { max-height: 220px; overflow: auto; font-size: 11.5px; white-space: pre-wrap; }

@@ -77,6 +77,8 @@ function shell() {
     h("button", { class: "btn icon", id: "navToggle", title: "Navigation (or say \u201copen the sidebar\u201d)", "aria-label": "Show navigation", onclick: toggleNav }, "☰"),
     h("b", {}, "JARVIS"), h("span", { class: "app-title", id: "appTitle" }),
     h("div", { class: "right" },
+      h("button", { class: "btn sm serious-pill", id: "seriousPill", title: "Serious Mode – click for settings (or say \u201cSerious Mode\u201d / \u201cNormal Mode\u201d)",
+        onclick: () => { goApp("settings"); setTimeout(() => document.getElementById("seriousCard")?.scrollIntoView({ behavior: "smooth" }), 600); } }, "Normal mode"),
       h("button", { class: "btn sm", id: "backToAssistant", hidden: true, title: "Return to the main assistant", onclick: () => goApp("command") }, "◎ Assistant"),
       h("a", { href: "#/approvals", class: "btn sm", id: "mApprovals", hidden: true }, "⚑ ", h("span", {})),
       h("span", { class: "dot", id: "mConn" })));
@@ -85,6 +87,17 @@ function shell() {
   app.replaceChildren(nav, scrim, h("div", { class: "stage" }, bar, main));
   nav.addEventListener("click", (e) => { if (e.target.closest("a[data-view]")) setNav(false); });
   loadApps();
+  refreshSerious();
+}
+
+// Serious Mode indicator: always visible in the top bar, on the desktop and the phone
+async function refreshSerious(st) {
+  try { st = st || await get("/api/ai/serious/state"); } catch { return; }
+  const b = document.getElementById("seriousPill"); if (!b) return;
+  b.classList.toggle("on", !!st.on);
+  document.body.classList.toggle("serious", !!st.on);
+  b.textContent = st.on ? "◆ SERIOUS MODE" : (st.mission ? "Normal · build running" : "Normal mode");
+  if (st.mission) b.title = `Build mission #${st.mission.id} (${st.mission.title}) is ${st.mission.status} – it runs in the Serious configuration`;
 }
 
 // The navigation lists the applications from the shared registry (GET /api/ui/apps), grouped; the built-in list is the fallback.
@@ -163,6 +176,8 @@ bus.on("approval.requested", (a) => {
   toast({ title: `Approval needed #${a.id}`, body: `${a.agent}: ${a.action}`, level: "warning" }, 8000);
 });
 bus.on("approval.decided", refreshCounts);
+bus.on("serious.mode", (d) => { refreshSerious(); toast({ title: d.on ? "Serious Mode ON" : "Normal Mode", body: d.on ? "Strongest models, maximum reasoning, independent reviews." : "Efficient everyday configuration restored." }); });
+bus.on("connection", (on) => { if (on) refreshSerious(); });
 bus.on("notifications.read", refreshCounts);
 bus.on("toast", (t) => toast(t));
 bus.on("voice.state", (s) => {

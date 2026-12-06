@@ -113,6 +113,16 @@ class Provider:
         return classify(exc, self.name, model)
 
 
+def spend_guard(pid: str, model: str, messages: list, tools: list | None, max_out: int | None) -> None:
+    """Refuse a paid call that could break the owner's hard monthly limit (or a build mission's budget)."""
+    from core import ai_usage
+    chars = sum(len(str(m.get("content") or "")) for m in messages) + (len(json.dumps(tools)) if tools else 0)
+    try:
+        ai_usage.guard(pid, model, chars, max_out)
+    except ai_usage.BudgetExceeded as exc:
+        raise ProviderError(str(exc), "budget") from None
+
+
 def classify(exc: Exception, provider_name: str, model: str | None) -> ProviderError:
     """Turn SDK exceptions (OpenAI or Anthropic – both expose status_code) into a clear, redacted message."""
     status = getattr(exc, "status_code", None)
@@ -174,10 +184,11 @@ class OpenAICompatible(Provider):
         if max_tokens:
             kw["max_completion_tokens" if self.id == "openai" else "max_tokens"] = max_tokens
         if self.id == "openai" and not tools and re.match(r"(gpt-5|o\d)", model) and "-chat" not in model:
-            # reasoning models without tools: low effort = fast replies. Not sent with tools – GPT-5.4 and later
-            # reject tools + reasoning_effort on /v1/chat/completions (verified 2026-12-05); their default is fast.
-            from backend.services import kv
-            kw["reasoning_effort"] = kv.get("ai_effort", "low")
+            # reasoning models without tools: low effort = fast replies (Serious Mode: high). Not sent with tools – GPT-5.4
+            # and later reject tools + reasoning_effort on /v1/chat/completions (verified 2026-12-05).
+            from core import serious_mode
+            kw["reasoning_effort"] = serious_mode.effort(self.id, model)
+        spend_guard(self.id, model, messages, tools, max_tokens)
         try:
             if on_text is None or not self.streams_tools:
                 resp = self.client().chat.completions.create(**kw)
@@ -373,7 +384,9 @@ class AnthropicProvider(Provider):
         from core.intelligence.engine import record_usage
         self.require()
         system, msgs = self.to_anthropic(messages, native)
-        kw: dict[str, Any] = {"model": model, "max_tokens": max_tokens or 16000, "messages": msgs}
+        from core import serious_mode
+        kw: dict[str, Any] = {"model": model, "max_tokens": serious_mode.output_tokens(max_tokens or 16000), "messages": msgs}
+        spend_guard(self.id, model, messages, tools, kw["max_tokens"])
         if system:
             # cache the unchanging part (tool definitions + fixed instructions) – the live context after the marker
             # changes every request. Cached input is read much faster and cheaper on every later request.
@@ -384,7 +397,7 @@ class AnthropicProvider(Provider):
         if tools:
             kw["tools"] = self.tools_to_anthropic(tools)
         if not model.startswith(OLD_CLAUDE_NO_EFFORT):
-            kw["output_config"] = {"effort": kv.get("ai_effort", "low")}   # chat: fast replies; owner can raise it
+            kw["output_config"] = {"effort": serious_mode.effort(self.id, model)}   # chat: fast replies; Serious Mode: max
         try:
             with self.client().messages.stream(**kw) as stream:
                 for ev in stream:
@@ -463,6 +476,9 @@ def default_selection() -> tuple[str, str]:
     """The default provider and model. With Auto as the default, work that is not a conversation (briefings,
     summaries) gets Auto's quick-task model."""
     from backend.services import kv
+    from core import serious_mode
+    if serious_mode.active():
+        return _auto_pick("reasoning")
     pid = kv.get("ai_provider", "openai")
     if pid == "auto":
         return _auto_pick("quick")
@@ -489,6 +505,9 @@ def agent_selection(agent: str) -> tuple[str, str]:
     """Model for a specialist agent (delegate): its assigned model if set, else the default (on Auto: the strongest
     model for that agent's kind of work)."""
     from backend.services import kv
+    from core import serious_mode
+    if serious_mode.active():          # Serious Mode: the strongest model for the agent's kind of work
+        return _auto_pick(serious_mode.serious_task(AGENT_TASK.get(agent, "quick")))
     own = parse((kv.get("agent_models", {}) or {}).get(agent))
     if own:
         return own

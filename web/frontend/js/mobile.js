@@ -161,7 +161,7 @@ function commandCard() {
     input.disabled = false; input.focus();
   };
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
-  const quick = ["How is the computer doing?", "What's running right now?", "Anything waiting for my approval?", "Summarise today's notifications"];
+  const quick = ["Serious Mode", "Normal Mode", "Serious Mode status", "How is the computer doing?", "What's running right now?", "Anything waiting for my approval?", "Summarise today's notifications"];
   return card("Remote command", h("div", { class: "col" }, h("div", { class: "row" }, input, btn("Send", send, "primary")),
     h("div", { class: "row wrap", style: { gap: "6px" } }, quick.map((q) => btn(q, () => { input.value = q; send(); }, "sm"))), out,
     h("div", { class: "muted", style: { fontSize: "12px" } }, "Same JARVIS, same rules: from the phone, anything beyond a safe action asks for approval.")));

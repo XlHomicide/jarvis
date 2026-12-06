@@ -12,6 +12,7 @@ model's price, and models with no known price are shown as "price unknown", neve
 from __future__ import annotations
 
 import calendar
+import contextvars
 import re
 import threading
 import time
@@ -104,7 +105,8 @@ def _rows(since: float) -> list[dict]:
 
 def _feature(purpose: str | None) -> str:
     p = (purpose or "other").lower()
-    for key, name in (("chat", "Chat & voice"), ("agent:", "Agents"), ("factory", "Self-development"), ("dev-", "Developer Studio"),
+    for key, name in (("mission:", "Serious builds"), ("serious-", "Serious reviews"), ("team:", "Specialist team"),
+                      ("chat", "Chat & voice"), ("agent:", "Agents"), ("factory", "Self-development"), ("dev-", "Developer Studio"),
                       ("repair", "Self-repair"), ("self-analysis", "Self-development"), ("briefing", "Briefings"),
                       ("media", "Media Studio"), ("image", "Image generation"), ("research", "Research"),
                       ("model_test", "Model tests"), ("ext:", "Extensions"), ("automation", "Automations"), ("background", "Background")):
@@ -182,7 +184,71 @@ def summary(days: int = 30) -> dict:
 
 def budget() -> dict:
     b = _kv().get("ai_budget", {}) or {}
-    return {"monthly_usd": b.get("monthly_usd") or None, "warned": b.get("warned", {})}
+    return {"monthly_usd": b.get("monthly_usd") or None, "hard_limit_usd": b.get("hard_limit_usd") or None,
+            "warned": b.get("warned", {})}
+
+
+def set_hard_limit(usd: float | None) -> dict:
+    """A monthly limit that is never exceeded: paid AI calls are refused (with a clear message) before they could
+    cross it. Local models keep working. None removes it."""
+    if usd is not None and not (0 < float(usd) <= 100000):
+        raise ValueError("Hard limit must be between $0 and $100,000 a month (or empty for none)")
+    b = _kv().get("ai_budget", {}) or {}
+    b["hard_limit_usd"] = float(usd) if usd else None
+    _kv().set("ai_budget", b)
+    _month_cache[:] = [0.0, 0.0]
+    return budget()
+
+
+class BudgetExceeded(Exception):
+    pass
+
+
+# a build mission sets a scope: a callable returning (spent so far, mission budget) checked before each of its calls
+scope: contextvars.ContextVar = contextvars.ContextVar("ai_budget_scope", default=None)
+# a build mission tags its usage rows ("mission:7|team:planner") so its own spend can be measured
+usage_tag: contextvars.ContextVar = contextvars.ContextVar("ai_usage_tag", default=None)
+
+
+_month_cache = [0.0, 0.0]          # [computed at, month-to-date cost]
+
+
+def month_spent(fresh: bool = False) -> float:
+    if fresh or time.time() - _month_cache[0] > 20:
+        now = datetime.now()
+        start = datetime(now.year, now.month, 1).timestamp()
+        total = 0.0
+        for r in _rows(start):
+            total += cost(r["provider"], r["model"], r["p"] or 0, r["c"] or 0, r["k"] or 0) or 0.0
+        _month_cache[:] = [time.time(), total]
+    return _month_cache[1]
+
+
+def estimate(provider: str, model: str | None, prompt_chars: int, max_out: int | None) -> float:
+    """Worst-case cost of one call before it is made (≈3 characters per token, the full output budget used).
+    An unknown price counts as the most expensive listed model – never as free."""
+    p, _ = price_for(provider, model)
+    if p is None:
+        p = max(DEFAULT_PRICES.values(), key=lambda x: x[2])
+    return (prompt_chars / 3 * p[0] + (max_out or 4000) * p[2]) / 1_000_000
+
+
+def guard(provider: str, model: str | None, prompt_chars: int, max_out: int | None, extra_limit: tuple[float, float] | None = None) -> None:
+    """Raise BudgetExceeded if this call could take spending past the owner's hard monthly limit, or past
+    ``extra_limit`` = (already spent, limit) of a build mission. Local providers are free and never blocked."""
+    if provider in FREE_PROVIDERS:
+        return
+    est = estimate(provider, model, prompt_chars, max_out)
+    hard = budget()["hard_limit_usd"]
+    if hard:
+        spent = month_spent()
+        if spent + est > hard:
+            raise BudgetExceeded(f"This call could take this month's AI spending (≈${spent:.2f}) past your hard limit of "
+                                 f"${hard:.2f}. I haven't made it. Raise the limit in AI Model Manager, or use a local model.")
+    if extra_limit is None and scope.get() is not None:
+        extra_limit = scope.get()()
+    if extra_limit and extra_limit[0] + est > extra_limit[1]:
+        raise BudgetExceeded(f"The mission budget of ${extra_limit[1]:.2f} would be exceeded (≈${extra_limit[0]:.2f} spent).")
 
 
 def set_budget(monthly_usd: float | None) -> dict:

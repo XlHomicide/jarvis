@@ -246,6 +246,11 @@ def generate_image(prompt: str, size: str = "1024x1024", quality: str = "medium"
     ok, why = prov.configured()
     if not ok:
         raise MediaError(f"Image generation needs the OpenAI provider: {why}")
+    from core import ai_usage
+    try:                                         # a high-quality 1536px image is ≈6,200 output tokens
+        ai_usage.guard("openai", "gpt-image-1", len(prompt), {"low": 400, "medium": 1600, "high": 6300}[quality])
+    except ai_usage.BudgetExceeded as exc:
+        raise MediaError(str(exc))
     from openai import OpenAI
     try:
         r = OpenAI(api_key=prov.key(), timeout=180).images.generate(model="gpt-image-1", prompt=prompt[:4000], size=size,

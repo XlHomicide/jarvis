@@ -1,7 +1,7 @@
 // AI model selection: Settings → AI model (default model, providers, per-agent models, test) and the
 // conversation model switcher in the Command Centre / Chat. Everything goes through /api/ai; API keys stay in
 // Settings → API keys (desktop only) and never reach this page.
-import { get, isDesktop, post, put } from "./api.js";
+import { bus, get, isDesktop, post, put } from "./api.js";
 import { card, h, modal, pill, toast } from "./ui.js";
 
 const PNAMES = { openai: "OpenAI", anthropic: "Claude", gemini: "Gemini", ollama: "Ollama", custom: "Custom" };
@@ -193,5 +193,91 @@ export async function aiUsageCard() {
       h("label", { class: "field" }, "Monthly AI budget (US$) – JARVIS warns you (and your phone, if notifications are on); it never stops working by itself", h("div", { class: "row" }, budgetIn, saveBudget)))));
   };
   render().catch((e) => box.replaceChildren(card("AI usage & cost", h("div", { class: "muted" }, `Unavailable: ${e.message}`))));
+  return box;
+}
+
+// AI Model Manager → Serious Mode (core/serious_mode.py): switch, what it really uses, limits, settings, build missions
+export async function seriousCard() {
+  const box = h("div", { id: "seriousCard" });
+  const render = async () => {
+    const s = await get("/api/ai/serious");
+    const sw = h("input", { type: "checkbox", checked: s.on });
+    sw.addEventListener("change", async () => {
+      try { const r = await post("/api/ai/serious", { on: sw.checked }); toast({ title: r.on ? "Serious Mode" : "Normal Mode", body: r.message }); } catch (e) { toast({ title: "Serious Mode", body: e.message, level: "error" }); }
+      render();
+    });
+    const caps = s.capabilities || {};
+    const taskRows = Object.values(caps.tasks || {}).map((t) => h("tr", {}, h("td", {}, t.label), h("td", { class: "mono" }, t.model ? label(t.model) : "none available"),
+      h("td", {}, t.effort ? pill(`effort ${t.effort}`, "ok") : "–"),
+      h("td", { class: "muted", style: { fontSize: "11.5px" } }, t.fallbacks.length ? `then ${t.fallbacks.map(label).join(" → ")}` : "no fallback"),
+      h("td", { class: "muted", style: { fontSize: "11.5px" } }, t.model && t.model.split(":")[0] !== t.best_possible.split(":")[0] ? `best possible: ${label(t.best_possible)} (not configured)` : "")));
+    const st = s.settings;
+    const num = (k, lbl, step = "1") => {
+      const i = h("input", { class: "input", type: "number", step, value: st[k], style: { maxWidth: "110px" } });
+      i.addEventListener("change", async () => {
+        try { await put("/api/ai/serious/settings", { [k]: +i.value }); toast({ title: "Saved", body: lbl }); }
+        catch (e) { toast({ title: "Not saved", body: e.message, level: "error" }); render(); }
+      });
+      return h("label", { class: "field" }, lbl, i);
+    };
+    const chk = (k, lbl) => {
+      const i = h("input", { type: "checkbox", checked: st[k] });
+      i.addEventListener("change", () => put("/api/ai/serious/settings", { [k]: i.checked }).catch((e) => toast({ title: "Not saved", body: e.message, level: "error" })));
+      return h("label", { class: "switch" }, i, lbl);
+    };
+    const hard = h("input", { class: "input", type: "number", min: "1", placeholder: "none", value: s.spend.hard_limit_usd ?? "", style: { maxWidth: "120px" }, disabled: !isDesktop });
+    const saveHard = h("button", { class: "btn sm", disabled: !isDesktop, onclick: async () => {
+      try {
+        await put("/api/ai/hard-limit", { hard_limit_usd: hard.value ? +hard.value : null });
+        toast({ title: "Hard limit", body: hard.value ? `$${hard.value} a month – never exceeded` : "No hard limit" }); render();
+      } catch (e) { toast({ title: "Hard limit", body: e.message, level: "error" }); }
+    } }, "Save");
+    const goal = h("textarea", { class: "input", rows: 3, placeholder: "Describe the application to build – what it does, who uses it, must-have features…" });
+    const startBtn = h("button", { class: "btn primary", onclick: async () => {
+      if (goal.value.trim().length < 10) { toast({ title: "Build mission", body: "Describe the application first.", level: "warning" }); return; }
+      startBtn.disabled = true;
+      try {
+        const r = await post("/api/tools/execute", { tool: "serious_build_start", args: { goal: goal.value.trim() } });
+        if (r.pending_approval) toast({ title: `Approval needed (#${r.approval_id})`, body: "Starting a build from this device needs approval.", level: "warning" });
+        else if (!r.ok || r.result?.error) toast({ title: "Not started", body: r.error || r.result?.error || "", level: "error" });
+        else toast({ title: `Mission #${r.result.id} started`, body: r.result.path });
+      } catch (e) { toast({ title: "Not started", body: e.message, level: "error" }); }
+      startBtn.disabled = false; render();
+    } }, "Start build mission");
+    const missions = (s.missions || []).map((m) => {
+      const cls = m.status === "done" ? "ok" : m.status === "running" ? "warn" : (m.status === "failed" || m.status === "budget") ? "err" : "";
+      const det = h("details", {}, h("summary", {}, h("b", {}, `#${m.id} ${m.title}`), " ", pill(m.status, cls), " ",
+        h("span", { class: "muted", style: { fontSize: "12px" } }, `${m.phase} · iteration ${m.iteration} · tests ${m.tests_passed == null ? "not run" : m.tests_passed ? "pass" : "fail"} · ≈ $${m.cost_usd.toFixed(2)} of $${m.budget_usd.toFixed(2)}`)));
+      det.addEventListener("toggle", async () => {
+        if (!det.open || det.dataset.loaded) return;
+        det.dataset.loaded = "1";
+        const d = await get(`/api/ai/serious/missions/${m.id}`);
+        det.append(h("div", { class: "col", style: { marginTop: "6px" } }, h("div", { class: "mono muted", style: { fontSize: "12px" } }, d.path || ""),
+          ["running", "stopping"].includes(d.status) ? h("button", { class: "btn sm danger", onclick: async () => { await post(`/api/ai/serious/missions/${m.id}/stop`, {}); render(); } }, "Stop after this step") : null,
+          h("pre", { class: "out sm-log" }, d.log || ""), d.report ? h("details", {}, h("summary", {}, "Report"), h("pre", { class: "out sm-log" }, d.report)) : null));
+      });
+      return det;
+    });
+    box.replaceChildren(card("Serious Mode", h("div", { class: "col" },
+      h("div", { class: "row wrap" }, h("label", { class: "switch" }, sw, h("b", {}, s.on ? "Serious Mode is ON" : "Normal Mode")),
+        h("span", { class: "muted", style: { fontSize: "12px" } }, "Say “Serious Mode”, “Normal Mode” or “Serious Mode status” – on the desktop or the iPhone.")),
+      h("div", { class: "muted", style: { fontSize: "12px" } }, "Serious Mode sends every request to the strongest available model for the task at the highest reasoning effort the provider accepts, allows longer sessions, has a different model review important answers, and can run a specialist team or an overnight build. Normal Mode is the efficient everyday configuration."),
+      h("table", { class: "table" }, h("tr", {}, ["Task", "Model", "Effort", "Fallbacks", ""].map((x) => h("th", {}, x))), taskRows),
+      (caps.limits || []).length ? h("div", { class: "col", style: { gap: "4px" } }, h("b", {}, "Not available right now"),
+        ...caps.limits.map((l) => h("div", { class: "muted", style: { fontSize: "12.5px" } }, `• ${l}`))) : null,
+      h("div", { class: "muted", style: { fontSize: "12px" } }, `Media: images ${caps.media?.image || "unavailable"} · speech ${caps.media?.speech} · transcription ${caps.media?.transcription} · video generation ${caps.media?.video_generation || "unavailable"}`),
+      h("div", { class: "row wrap" }, pill(`this month ≈ $${(s.spend.month_usd || 0).toFixed(2)}`), s.spend.projection_usd != null ? pill(`on course for $${s.spend.projection_usd.toFixed(2)}`) : null,
+        h("label", { class: "field" }, "Hard monthly limit (US$) – paid AI calls never exceed it (desktop only)", h("div", { class: "row" }, hard, saveHard))),
+      h("details", {}, h("summary", {}, "Settings"), h("div", { class: "row wrap", style: { marginTop: "8px", gap: "12px" } },
+        chk("review", "Independent review of important answers"), chk("collaboration", "Specialist team for big questions"),
+        num("max_tool_rounds", "Tool rounds per request"), num("max_output_tokens", "Max output tokens"),
+        num("mission_budget_usd", "Budget per build mission ($)", "0.5"), num("mission_hours", "Mission deadline (hours)"), num("max_iterations", "Test/fix iterations"))),
+      h("b", {}, "Build missions"),
+      h("div", { class: "col" }, goal, h("div", { class: "row wrap" }, startBtn,
+        h("span", { class: "muted", style: { fontSize: "12px" } }, "A new project in ~/JARVIS-Projects, planned by the specialist team, built and tested in a sandbox, reviewed, with checkpoints and a report. Or say: “JARVIS, Serious Mode. Build us … tonight.”"))),
+      ...(missions.length ? missions : [h("div", { class: "muted" }, "No build missions yet.")]))));
+  };
+  render().catch((e) => box.replaceChildren(card("Serious Mode", h("div", { class: "muted" }, `Unavailable: ${e.message}`))));
+  bus.on("serious.mode", () => { if (document.body.contains(box)) render(); });
   return box;
 }
