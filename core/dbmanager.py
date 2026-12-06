@@ -36,7 +36,9 @@ SKIP_DIRS = {"node_modules", ".venv", "venv", "__pycache__", ".cache", ".npm", "
              ".mozilla", "proc", ".local/share/Trash"}
 
 SENSITIVE_READ = {("secrets", "value"), ("users", "password_hash"), ("webauthn_credentials", "public_key"),
-                  ("webauthn_credentials", "credential_id"), ("revoked_tokens", "jti")}
+                  ("webauthn_credentials", "credential_id"), ("revoked_tokens", "jti"),
+                  ("remote_sessions", "jti"), ("push_subscriptions", "endpoint"), ("push_subscriptions", "p256dh"),
+                  ("push_subscriptions", "auth")}
 JARVIS_WRITABLE = {"tasks", "reminders", "notes", "events", "memories", "watchlist", "calls", "briefings"}   # never chat history: fake "user" turns could steer the AI
 ARG_PRAGMAS = {"table_info", "table_xinfo", "index_list", "index_info", "index_xinfo", "foreign_key_list", "integrity_check",
                "quick_check", "table_list"}                      # their argument names a table/limit – they never set anything

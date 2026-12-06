@@ -27,7 +27,8 @@ log = logging.getLogger("jarvis.automations")
 MAX_STEPS = 10
 MIN_INTERVAL_MIN = 5
 BLOCKED_TOOLS_PREFIX = ("automation_",)          # no automation may create, change or start automations
-BLOCKED_TOOLS = {"open_jarvis_app", "close_jarvis_app", "jarvis_navigation"}   # UI-only: meaningless unattended
+BLOCKED_TOOLS = {"open_jarvis_app", "close_jarvis_app", "jarvis_navigation",   # UI-only: meaningless unattended
+                 "mobile_sign_out_device"}                                       # never lock the owner out unattended
 TRIGGERS = ("daily", "interval", "metric", "file", "manual")
 METRICS = ("cpu", "mem", "disk")
 _running: set[int] = set()

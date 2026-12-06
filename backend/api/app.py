@@ -121,9 +121,13 @@ def _token_from(request: Request) -> str | None:
 
 
 def principal(request: Request) -> Principal:
-    p = auth.authenticate(_token_from(request), client_ip(request))
+    ip = client_ip(request)
+    p = auth.authenticate(_token_from(request), ip)
     if not p:
         raise HTTPException(401, "Not authenticated")
+    if p.jti:   # remote session: keep the Mobile Command Centre's device list current
+        from core import mobile
+        mobile.touch(p.jti, p.username, request.headers.get("user-agent"), request.headers.get("x-forwarded-for") or ip)
     return p
 
 
@@ -185,6 +189,9 @@ def _login_response(token: str) -> JSONResponse:
 def auth_logout(p: Principal = Auth):
     if p.jti:
         auth.revoke(p.jti)
+        from core import mobile
+        db.execute("UPDATE remote_sessions SET revoked_at=? WHERE jti=?", (time.time(), p.jti))
+        mobile.unsubscribe(jti=p.jti)
     resp = JSONResponse({"ok": True})
     resp.delete_cookie("jarvis_token")
     return resp
@@ -1246,6 +1253,8 @@ from backend.api.faceid_routes import router as faceid_router  # noqa: E402
 app.include_router(faceid_router)
 from backend.api.google_routes import router as google_router  # noqa: E402
 app.include_router(google_router)
+from backend.api.mobile_routes import router as mobile_router  # noqa: E402
+app.include_router(mobile_router)
 
 
 # ------------------------------------------------------------------ static web app

@@ -19,3 +19,5 @@ google-auth>=2.30
 google-auth-oauthlib>=1.2
 google-auth-httplib2>=0.2
 webauthn>=2.2,<3
+pywebpush>=2.0,<3        # Mobile Command Centre: Web Push to the iPhone
+segno>=1.6                # QR code for pairing

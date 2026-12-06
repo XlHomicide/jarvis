@@ -54,6 +54,10 @@ APPS: list[App] = [
         "audit log", "security events"), "Exposure, logins, sudo, firewall, updates, audit log and approved fixes.", "Applications"),
     App("media", "media", "Media Studio", "♫", ("media studio", "media", "my media", "media library", "my photos", "my pictures",
         "my videos", "my music", "screenshots", "voice recorder"), "Media library, transcription, video summaries, speech, images, audio tools and conversion.", "Applications"),
+    App("mobile", "mobile", "Mobile Command Centre", "▯", ("mobile command centre", "mobile command center", "mobile centre",
+        "mobile center", "mobile", "my phone", "my iphone", "iphone", "phone pairing", "pair my phone", "paired devices",
+        "signed in devices", "remote devices"), "iPhone pairing, notifications, approvals with Face ID, connection and remote tasks.",
+        "Applications"),
     App("automation", "automation", "Automation Studio", "⟲", ("automation studio", "automations", "my automations", "automation",
         "workflows"), "When-this-then-that rules: schedules, thresholds, new files → JARVIS actions.", "Applications"),
     App("database", "database", "Database Manager", "⛁", ("database manager", "databases", "database", "my databases", "sqlite",
@@ -88,9 +92,7 @@ APPS: list[App] = [
 BY_ID = {a.id: a for a in APPS}
 
 # Applications from the side-application brief that are not built yet: named honestly instead of opening a mock-up.
-PLANNED = {
-    "mobile command centre": "Mobile Command Centre", "mobile command center": "Mobile Command Centre",
-}
+PLANNED: dict[str, str] = {}
 
 _open: dict[str, tuple[str, float]] = {}       # device kind -> (app id, since)
 _lock = threading.Lock()

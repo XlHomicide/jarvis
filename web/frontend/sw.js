@@ -1,8 +1,8 @@
 // JARVIS service worker: caches the app shell for fast start / offline shell.
 // API calls and the WebSocket are never cached – live data always comes from the core.
-const CACHE = "jarvis-shell-v20";
+const CACHE = "jarvis-shell-v21";
 const SHELL = ["/", "/static/css/app.css", "/static/js/app.js", "/static/js/api.js", "/static/js/ui.js", "/static/js/views.js",
-  "/static/js/voice.js", "/static/js/evolution.js", "/static/js/modules.js", "/static/js/command.js", "/static/js/aimodels.js", "/static/js/sideapps.js", "/static/js/faceid.js", "/static/js/google.js", "/static/js/sysctl.js", "/static/js/network.js", "/static/js/commander.js", "/static/js/editor.js", "/static/js/devstudio.js", "/static/js/security.js", "/static/js/dbmanager.js", "/static/js/automation.js", "/static/js/media.js",
+  "/static/js/voice.js", "/static/js/evolution.js", "/static/js/modules.js", "/static/js/command.js", "/static/js/aimodels.js", "/static/js/sideapps.js", "/static/js/faceid.js", "/static/js/google.js", "/static/js/sysctl.js", "/static/js/network.js", "/static/js/commander.js", "/static/js/editor.js", "/static/js/devstudio.js", "/static/js/security.js", "/static/js/dbmanager.js", "/static/js/automation.js", "/static/js/media.js", "/static/js/mobile.js",
   "/static/css/command.css", "/static/icons/jarvis.svg", "/static/icons/jarvis-192.png", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
@@ -17,4 +17,23 @@ self.addEventListener("fetch", (e) => {
     if (r.ok) { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
     return r;
   }).catch(() => caches.match(e.request).then((m) => m || caches.match("/"))));
+});
+
+// Web Push from the Mobile Command Centre (approval requests). The payload is encrypted end to end; the push service
+// only relays it. Tapping the notification opens (or focuses) JARVIS on the page it names.
+self.addEventListener("push", (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch { d = { body: e.data ? e.data.text() : "" }; }
+  e.waitUntil(self.registration.showNotification(d.title || "JARVIS", {
+    body: d.body || "", tag: d.tag, data: { url: d.url || "/" }, icon: "/static/icons/jarvis-192.png", badge: "/static/icons/jarvis-192.png" }));
+});
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const url = new URL(e.notification.data?.url || "/", self.location.origin).href;
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (cs) => {
+    for (const c of cs) {
+      if (new URL(c.url).origin === self.location.origin) { await c.focus(); try { await c.navigate(url); } catch { /* focused is enough */ } return; }
+    }
+    return self.clients.openWindow(url);
+  }));
 });

@@ -16,6 +16,8 @@ def notify(title: str, body: str = "", level: str = "info", category: str = "gen
     item = {"id": nid, "title": title, "body": body, "level": level, "category": category,
             "read": 0, "created_at": now()}
     bus.publish("notification", item)
+    from core import mobile
+    mobile.on_notification(item)      # Web Push to the phone (approvals; other alerts only if the owner turned them on)
     if desktop:
         _desktop_notify(title, body, level)
     if call or (level == "critical" and _setting_bool("call_on_critical")):

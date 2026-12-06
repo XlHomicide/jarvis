@@ -175,6 +175,17 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX idx_automation_runs ON automation_runs(automation_id, ts);
     """,
+    # Mobile Command Centre: signed-in remote devices (one row per session token) and Web Push subscriptions
+    """
+    CREATE TABLE remote_sessions (
+        jti TEXT PRIMARY KEY, username TEXT NOT NULL, device TEXT, user_agent TEXT, ip TEXT,
+        first_seen REAL NOT NULL, last_seen REAL NOT NULL, revoked_at REAL
+    );
+    CREATE TABLE push_subscriptions (
+        id INTEGER PRIMARY KEY, endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL, auth TEXT NOT NULL,
+        jti TEXT, device TEXT, origin TEXT, created_at REAL NOT NULL, last_ok REAL, failures INTEGER NOT NULL DEFAULT 0
+    );
+    """,
 ]
 
 

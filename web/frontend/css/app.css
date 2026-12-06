@@ -321,3 +321,9 @@ pre.out { background: rgba(0,0,0,.35); border: 1px solid var(--line); border-rad
 .md-text { max-height: 40vh; white-space: pre-wrap; }
 .md-meter { height: 6px; background: rgba(255,255,255,.06); border-radius: 3px; overflow: hidden; }
 .md-meter > div { height: 100%; width: 0; background: #38d6ff; transition: width .1s; }
+
+/* Mobile Command Centre */
+.mb-steps { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+.mb-qr img { width: 180px; height: 180px; background: rgba(255,255,255,.04); border-radius: 10px; padding: 6px; }
+.mb-reply { display: grid; gap: 6px; }
+.mb-answer { white-space: pre-wrap; line-height: 1.45; }

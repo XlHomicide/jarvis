@@ -230,5 +230,6 @@ registry.agent("interface", "Interface Agent", "Opens and closes JARVIS applicat
 registry.agent("security", "Security Agent", "Security checks, events, audit log and approved fixes.")
 registry.agent("database", "Database Agent", "Browse and query SQLite databases; approved, backed-up writes.")
 registry.agent("media", "Media Agent", "Media Studio: library, transcription, video summaries, Kokoro speech, screenshots, images, audio processing and conversion.")
+registry.agent("mobile", "Mobile Agent", "Mobile Command Centre: phone connection, signed-in devices, push notifications to the phone.")
 registry.agent("automation", "Automation Agent", "Automation Studio: owner-defined triggers that run tool steps through the approval policy.")
 registry.agent("network", "Network Agent", "Interfaces, Wi-Fi, connections, open ports, Tailscale, LAN devices and network diagnostics.")
