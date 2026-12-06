@@ -505,6 +505,38 @@ def sys_history(hours: int = 6, p: Principal = Auth):
     return monitor.history(min(hours, 168))
 
 
+def _dbcall(fn, *args):
+    from core import dbmanager as dbm
+    try:
+        return fn(*args)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    except (FileNotFoundError, dbm.DbError) as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/db/list")
+async def db_list(p: Principal = Auth):
+    from core import dbmanager as dbm
+    return await asyncio.to_thread(dbm.discover)
+
+
+@app.get("/api/db/schema")
+async def db_schema(path: str, p: Principal = Auth):
+    from core import dbmanager as dbm
+    def go():
+        dbm.remember(path)
+        return dbm.schema(path)
+    return await asyncio.to_thread(_dbcall, go)
+
+
+@app.get("/api/db/rows")
+async def db_rows(path: str, table: str, offset: int = 0, limit: int = 100, order: str | None = None, desc: bool = False,
+                  col: str | None = None, val: str | None = None, p: Principal = Auth):
+    from core import dbmanager as dbm
+    return await asyncio.to_thread(_dbcall, dbm.rows, path, table, offset, limit, order, desc, col, val)
+
+
 @app.get("/api/security/overview")
 async def security_overview(fresh: bool = False, p: Principal = Auth):
     from core import security_centre as sc

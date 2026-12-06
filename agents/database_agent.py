@@ -1,0 +1,56 @@
+"""DATABASE AGENT – the Database Manager's tools. Reading is safe (read-only connections, credential columns hidden);
+writing is privileged, backs the database up first and is limited by SQLite's own authorizer (see core/dbmanager.py)."""
+from __future__ import annotations
+
+from core import dbmanager as dbm
+from core.orchestration.registry import registry
+
+DB = "database"
+_path = {"type": "string", "description": "Path to an SQLite database file (see db_list)"}
+
+
+@registry.tool(DB, "db_list", "SQLite databases on this computer: JARVIS's own plus those found in the home folder and recently opened.")
+def db_list(a):
+    return dbm.discover()
+
+
+@registry.tool(DB, "db_schema", "Tables and views of an SQLite database with columns, row counts and indexes.",
+               {"type": "object", "properties": {"path": _path}, "required": ["path"]})
+def db_schema(a):
+    dbm.remember(a["path"])
+    return dbm.schema(a["path"])
+
+
+@registry.tool(DB, "db_query", "Run ONE read-only SQL query (SELECT / read-only PRAGMA) on an SQLite database; at most 1000 rows, 10 s.",
+               {"type": "object", "properties": {"path": _path, "sql": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["path", "sql"]})
+def db_query(a):
+    return dbm.query(a["path"], a["sql"], int(a.get("limit") or 200))
+
+
+def _write_risk(a):
+    try:
+        jarvis = dbm.is_jarvis(dbm.check_path(a.get("path", "")))
+    except Exception:
+        jarvis = False
+    return "dangerous", ("Changes JARVIS's own database (personal-data tables only)" if jarvis else "Changes a database") + " – backed up first."
+
+
+@registry.tool(DB, "db_write", "Run ONE modifying SQL statement (INSERT/UPDATE/DELETE, or schema changes on the owner's own databases). "
+               "A full backup is taken first and can be restored. Always needs the owner's approval.",
+               {"type": "object", "properties": {"path": _path, "sql": {"type": "string"}}, "required": ["path", "sql"]},
+               risk=_write_risk, local_approval_only=True)
+def db_write(a):
+    return dbm.execute_write(a["path"], a["sql"])
+
+
+@registry.tool(DB, "db_backups", "Backups taken by the Database Manager before writes (optionally for one database).",
+               {"type": "object", "properties": {"path": _path}})
+def db_backups(a):
+    return dbm.backups(a.get("path"))
+
+
+@registry.tool(DB, "db_restore", "Restore a database from a Database Manager backup (the current state is backed up first). "
+               "Not available for JARVIS's own database.", {"type": "object", "properties": {"backup": {"type": "string"}}, "required": ["backup"]},
+               risk="dangerous", local_approval_only=True)
+def db_restore(a):
+    return dbm.restore(a["backup"])
