@@ -60,6 +60,7 @@ class Google(Module):
         self._creds = None
         self._lock = threading.Lock()
         self.connect_state: dict = {"state": "idle"}
+        self.service_status: dict = {}
 
     # ---- health -----------------------------------------------------------------------------------------------
     def check_installed(self):
@@ -81,14 +82,40 @@ class Google(Module):
     def check_running(self):
         return None, "cloud service"
 
+    # one cheap read per service: a disabled API only affects its own tools, not the whole module
+    PROBES = {
+        "Gmail": lambda self: self.svc("gmail", "v1").users().getProfile(userId="me").execute(),
+        "Calendar": lambda self: self.svc("calendar", "v3").calendarList().list(maxResults=1).execute(),
+        "Drive": lambda self: self.svc("drive", "v3").about().get(fields="user").execute(),
+        "Contacts": lambda self: self.svc("people", "v1").people().connections().list(
+            resourceName="people/me", personFields="names", pageSize=1).execute(),
+        "Tasks": lambda self: self.svc("tasks", "v1").tasklists().list(maxResults=1).execute(),
+    }
+
     def check_connection(self):
+        """Operational when the sign-in works and at least one service answers; the detail names any service whose
+        API is not enabled (its own tools then report that clearly)."""
         try:
-            p = self.svc("gmail", "v1").users().getProfile(userId="me").execute()
-            return True, f"connected as {p.get('emailAddress')}"
+            self.credentials()
         except ModuleError as exc:
             return False, str(exc)
         except Exception as exc:
             return False, self._why(exc)
+        ok, bad = [], {}
+        for name, probe in self.PROBES.items():
+            try:
+                probe(self)
+                ok.append(name)
+            except Exception as exc:
+                bad[name] = self._why(exc)
+        self.service_status = {"working": ok, "failing": bad}
+        if not ok:
+            first = next(iter(bad.values()), "no Google service answered")
+            return False, first
+        detail = "working: " + ", ".join(ok)
+        if bad:
+            detail += " · not working: " + "; ".join(f"{k} ({v})" for k, v in bad.items())
+        return True, detail
 
     def selftest(self):
         ok, why = self.check_connection()
@@ -99,7 +126,13 @@ class Google(Module):
         msg = str(exc)
         if "accessNotConfigured" in msg or "has not been used in project" in msg or "is disabled" in msg:
             api = re.search(r"(Gmail|Calendar|Drive|People|Tasks)[^.]*API", msg)
-            return f"{api.group(0) if api else 'This Google API'} is not enabled for the OAuth client's Cloud project – enable it in Google Cloud Console → APIs & Services."
+            proj = re.search(r"project (\d+)", msg)
+            name = api.group(0) if api else "This Google API"
+            where = f" (project {proj.group(1)})" if proj else ""
+            return (f"{name} is not enabled for JARVIS's Google Cloud project{where} – enable it in Google Cloud Console → "
+                    f"APIs & Services → Library, then wait a few minutes.")
+        if "insufficient" in msg.lower() and "scope" in msg.lower():
+            return "This Google permission was not granted at sign-in – reconnect in Settings → Google and tick every box."
         if "invalid_grant" in msg:
             return "Google rejected the saved sign-in (revoked or expired) – reconnect in Settings → Google."
         return f"{type(exc).__name__}: {msg[:300]}"
@@ -423,75 +456,103 @@ def _p(req=None, **props):
     return {"properties": props, "required": req or []}
 
 
+def _friendly(fn):
+    """Google API errors become a plain sentence (which service, what to do) instead of a raw HttpError."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(a):
+        try:
+            return fn(a)
+        except (ModuleError, ValueError, KeyError, LookupError):
+            raise
+        except Exception as exc:
+            raise ModuleError(google._why(exc)) from None
+    return run
+
+
 @manager.tool("google", "gmail_search", "Search the owner's Gmail (Gmail search syntax, e.g. 'is:unread', 'from:alice newer_than:7d'). Returns sender, subject, date, snippet.",
               _p(query=S, limit=N))
+@_friendly
 def _gmail_search(a):
     return google.gmail_search(a.get("query") or "is:unread", a.get("limit") or 10)
 
 
 @manager.tool("google", "gmail_read", "Read one Gmail message in full by id (from gmail_search).", _p(["message_id"], message_id=S))
+@_friendly
 def _gmail_read(a):
     return google.gmail_read(a["message_id"])
 
 
 @manager.tool("google", "gmail_draft", "Save an email as a Gmail draft (not sent). Optional reply_to_id replies in that thread.",
               _p(["to", "subject", "body"], to=S, subject=S, body=S, reply_to_id=S), risk="moderate")
+@_friendly
 def _gmail_draft(a):
     return google.gmail_draft(a["to"], a["subject"], a["body"], a.get("reply_to_id"))
 
 
 @manager.tool("google", "gmail_send", "Send an email from the owner's Gmail. Always needs the owner's approval. Optional reply_to_id replies in that thread.",
               _p(["to", "subject", "body"], to=S, subject=S, body=S, reply_to_id=S), risk="dangerous")
+@_friendly
 def _gmail_send(a):
     return google.gmail_send(a["to"], a["subject"], a["body"], a.get("reply_to_id"))
 
 
 @manager.tool("google", "google_calendar_list", "List events from the owner's Google Calendar for the next N days (optional text filter).",
               _p(days=N, query=S))
+@_friendly
 def _cal_list(a):
     return google.calendar_list(a.get("days") or 7, a.get("query"))
 
 
 @manager.tool("google", "google_calendar_add", "Add an event to the owner's Google Calendar. start/end: ISO date-time (2026-12-24T15:00) or a date for all-day.",
               _p(["summary", "start"], summary=S, start=S, end=S, location=S, description=S), risk="moderate")
+@_friendly
 def _cal_add(a):
     return google.calendar_create(a["summary"], a["start"], a.get("end"), a.get("location"), a.get("description"))
 
 
 @manager.tool("google", "google_calendar_delete", "Delete an event from the owner's Google Calendar by id.", _p(["event_id"], event_id=S),
               risk="dangerous")
+@_friendly
 def _cal_del(a):
     return google.calendar_delete(a["event_id"])
 
 
 @manager.tool("google", "drive_search", "Search the owner's Google Drive by file name or contents.", _p(["query"], query=S, limit=N))
+@_friendly
 def _drive_search(a):
     return google.drive_search(a["query"], a.get("limit") or 10)
 
 
 @manager.tool("google", "drive_read", "Read the text of a Google Doc / Sheet (CSV) / Slides or a text file in Drive by id.", _p(["file_id"], file_id=S))
+@_friendly
 def _drive_read(a):
     return google.drive_read(a["file_id"])
 
 
 @manager.tool("google", "contacts_search", "Search the owner's Google Contacts by name, email or phone.", _p(["query"], query=S, limit=N))
+@_friendly
 def _contacts(a):
     return google.contacts_search(a["query"], a.get("limit") or 10)
 
 
 @manager.tool("google", "google_tasks_list", "List the owner's Google Tasks (default list unless list_name is given).",
               _p(list_name=S, include_done={"type": "boolean"}))
+@_friendly
 def _tasks_list(a):
     return google.tasks_list(a.get("list_name"), a.get("include_done", False))
 
 
 @manager.tool("google", "google_tasks_add", "Add a task to Google Tasks (due: YYYY-MM-DD).", _p(["title"], title=S, notes=S, due=S, list_name=S),
               risk="moderate")
+@_friendly
 def _tasks_add(a):
     return google.tasks_add(a["title"], a.get("notes"), a.get("due"), a.get("list_name"))
 
 
 @manager.tool("google", "google_tasks_complete", "Mark a Google Tasks task as completed by id.", _p(["task_id"], task_id=S, list_name=S),
               risk="moderate")
+@_friendly
 def _tasks_done(a):
     return google.tasks_complete(a["task_id"], a.get("list_name"))

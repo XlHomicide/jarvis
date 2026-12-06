@@ -124,3 +124,31 @@ def test_connect_is_desktop_only_and_status_has_no_token(monkeypatch):
         assert phone.post("/api/google/disconnect", headers=h).status_code == 403
         st = phone.get("/api/google", headers=h).json()
         assert "url" not in st["connect"] and "token" not in str(st).lower().replace("connect", "")
+
+
+class _Err(Exception):
+    pass
+
+
+def test_one_disabled_api_does_not_block_the_others(monkeypatch):
+    monkeypatch.setattr(gw.google, "credentials", lambda: object())
+    probes = dict(gw.Google.PROBES)
+
+    def tasks_off(self):
+        raise _Err('Google Tasks API has not been used in project 914438904158 before or it is disabled.')
+    monkeypatch.setattr(gw.Google, "PROBES", {**{k: (lambda self: {}) for k in probes}, "Tasks": tasks_off})
+    ok, detail = gw.google.check_connection()
+    assert ok and "working: Gmail, Calendar, Drive, Contacts" in detail
+    assert "Tasks (Tasks API is not enabled for JARVIS's Google Cloud project (project 914438904158)" in detail
+    monkeypatch.setattr(gw.Google, "PROBES", {"Gmail": tasks_off})
+    assert gw.google.check_connection()[0] is False
+
+
+def test_tool_errors_are_plain_sentences(monkeypatch):
+    monkeypatch.setattr(manager, "available", lambda mid: (True, "ok"))
+
+    def boom(*a, **k):
+        raise _Err('<HttpError 403 "Google Tasks API has not been used in project 914438904158 before or it is disabled.">')
+    monkeypatch.setattr(gw.google, "tasks_list", boom)
+    out = registry.execute("google_tasks_list", {}, Principal(username="owner", client="desktop"))
+    assert out["ok"] is False and "HttpError" not in str(out) and "Tasks API is not enabled" in str(out)
