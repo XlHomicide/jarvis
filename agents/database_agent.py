@@ -24,7 +24,9 @@ def db_schema(a):
 
 @registry.tool(DB, "db_query", "Run ONE read-only SQL query (SELECT / read-only PRAGMA) on an SQLite database; at most 1000 rows, 10 s. "
                "Use this for every question about data (counts, lookups) – never db_write. Call db_schema first: it lists each "
-               "column's real values for short text columns (e.g. status) – filter on those, never on guessed values.",
+               "column's real values for short text columns (e.g. status) – filter on those, never on guessed values. Filter on "
+               "exactly what was asked (e.g. 'completed' means status='completed', not every decided row) and say in the "
+               "answer what was counted, so the owner can check it.",
                {"type": "object", "properties": {"path": _path, "sql": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["path", "sql"]})
 def db_query(a):
     r = dbm.query(a["path"], a["sql"], int(a.get("limit") or 200))
