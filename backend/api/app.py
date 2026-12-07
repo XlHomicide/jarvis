@@ -1261,6 +1261,8 @@ from backend.api.cyber_routes import router as cyber_router  # noqa: E402
 app.include_router(cyber_router)
 from backend.api.osint_routes import router as osint_router  # noqa: E402
 app.include_router(osint_router)
+from backend.api.github_routes import router as github_router  # noqa: E402
+app.include_router(github_router)
 
 
 # ------------------------------------------------------------------ static web app

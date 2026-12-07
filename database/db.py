@@ -228,6 +228,12 @@ MIGRATIONS: list[str] = [
         confidence TEXT, verified INTEGER DEFAULT 0, tool TEXT, requested_by TEXT, created_at REAL NOT NULL
     );
     """,
+    """
+    CREATE TABLE github_assessments (
+        id INTEGER PRIMARY KEY, full_name TEXT NOT NULL, recommendation TEXT, score INTEGER,
+        license TEXT, stars INTEGER, activity TEXT, data TEXT, created_at REAL NOT NULL
+    );
+    """,
 ]
 
 
