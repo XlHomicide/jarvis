@@ -258,6 +258,18 @@ MIGRATIONS: list[str] = [
         valid_note TEXT, requested_by TEXT, created_at REAL NOT NULL
     );
     """,
+    """
+    CREATE TABLE research_projects (
+        id INTEGER PRIMARY KEY, title TEXT NOT NULL, question TEXT, status TEXT NOT NULL,
+        requested_by TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE research_sources (
+        id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, title TEXT, url TEXT, summary TEXT NOT NULL,
+        verified INTEGER DEFAULT 0, requested_by TEXT, created_at REAL NOT NULL
+    );
+    """,
 ]
 
 

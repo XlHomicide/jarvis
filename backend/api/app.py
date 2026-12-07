@@ -1269,6 +1269,10 @@ from backend.api.forensics_routes import router as forensics_router  # noqa: E40
 app.include_router(forensics_router)
 from backend.api.threat_routes import router as threat_router  # noqa: E402
 app.include_router(threat_router)
+from backend.api.aidev_routes import router as aidev_router  # noqa: E402
+app.include_router(aidev_router)
+from backend.api.research_routes import router as research_router  # noqa: E402
+app.include_router(research_router)
 
 
 # ------------------------------------------------------------------ static web app
