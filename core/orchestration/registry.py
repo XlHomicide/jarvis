@@ -235,3 +235,4 @@ registry.agent("serious", "Serious Mode", "Serious Mode: strongest models, maxim
 registry.agent("automation", "Automation Agent", "Automation Studio: owner-defined triggers that run tool steps through the approval policy.")
 registry.agent("network", "Network Agent", "Interfaces, Wi-Fi, connections, open ports, Tailscale, LAN devices and network diagnostics.")
 registry.agent("cyber", "Cybersecurity Agent", "Authorized security testing via HexStrike: scope, tool selection, assessments, vulnerability analysis and reports.")
+registry.agent("osint", "OSINT Agent", "Lawful research of publicly available information: username and domain/infrastructure intelligence, investigation cases, evidence and reports.")

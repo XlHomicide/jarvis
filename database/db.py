@@ -209,6 +209,25 @@ MIGRATIONS: list[str] = [
         requested_by TEXT, source TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL
     );
     """,
+    """
+    CREATE TABLE osint_cases (
+        id INTEGER PRIMARY KEY, subject TEXT NOT NULL, goal TEXT, status TEXT NOT NULL,
+        requested_by TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE osint_runs (
+        id INTEGER PRIMARY KEY, case_id INTEGER, tool TEXT NOT NULL, category TEXT, subject TEXT,
+        status TEXT NOT NULL, lead_count INTEGER, output TEXT, error TEXT, requested_by TEXT, source TEXT,
+        ms INTEGER, created_at REAL NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE osint_findings (
+        id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL, summary TEXT NOT NULL, source_url TEXT,
+        confidence TEXT, verified INTEGER DEFAULT 0, tool TEXT, requested_by TEXT, created_at REAL NOT NULL
+    );
+    """,
 ]
 
 

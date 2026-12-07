@@ -1259,6 +1259,8 @@ from backend.api.mobile_routes import router as mobile_router  # noqa: E402
 app.include_router(mobile_router)
 from backend.api.cyber_routes import router as cyber_router  # noqa: E402
 app.include_router(cyber_router)
+from backend.api.osint_routes import router as osint_router  # noqa: E402
+app.include_router(osint_router)
 
 
 # ------------------------------------------------------------------ static web app
