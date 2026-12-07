@@ -22,6 +22,8 @@ import { cyber } from "./cyber.js";
 import { osint } from "./osint.js";
 import { github } from "./github.js";
 import { registry } from "./registry.js";
+import { forensics } from "./forensics.js";
+import { threat } from "./threat.js";
 
 const head = (title, sub, ...actions) => h("div", { class: "view-head" }, h("div", {}, h("h1", {}, title), sub ? h("div", { class: "sub" }, sub) : null),
   h("div", { class: "actions" }, ...actions));
@@ -646,4 +648,4 @@ async function settings(root) {
   root.append(head("Settings", "", btn("Save preferences", save, "primary")), prefs, serious, ai, usage, fid, goo, h("div", { class: "grid g2", style: { marginTop: "16px" } }, secrets, pw));
 }
 
-export const views = { dashboard, chat, approvals, tasks, calendar, briefing, files, system, network, devstudio, security, database, automation, media, mobile, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution, modules, command, sideapps, cyber, osint, github, registry };
+export const views = { dashboard, chat, approvals, tasks, calendar, briefing, files, system, network, devstudio, security, database, automation, media, mobile, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution, modules, command, sideapps, cyber, osint, github, registry, forensics, threat };

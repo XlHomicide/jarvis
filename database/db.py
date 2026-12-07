@@ -234,6 +234,30 @@ MIGRATIONS: list[str] = [
         license TEXT, stars INTEGER, activity TEXT, data TEXT, created_at REAL NOT NULL
     );
     """,
+    """
+    CREATE TABLE forensics_cases (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, notes TEXT, status TEXT NOT NULL,
+        requested_by TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE forensics_evidence (
+        id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL, path TEXT NOT NULL, size INTEGER,
+        sha256 TEXT, md5 TEXT, file_type TEXT, note TEXT, requested_by TEXT, collected_at REAL NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE forensics_baselines (
+        id INTEGER PRIMARY KEY, root TEXT NOT NULL, manifest TEXT NOT NULL, file_count INTEGER,
+        created_at REAL NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE threat_rules (
+        id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL,
+        valid_note TEXT, requested_by TEXT, created_at REAL NOT NULL
+    );
+    """,
 ]
 
 

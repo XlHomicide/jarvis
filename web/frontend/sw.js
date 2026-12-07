@@ -1,9 +1,9 @@
 // JARVIS service worker: caches the app shell for fast start / offline shell.
 // API calls and the WebSocket are never cached – live data always comes from the core.
-const CACHE = "jarvis-shell-v27";
+const CACHE = "jarvis-shell-v28";
 const SHELL = ["/", "/static/css/app.css", "/static/js/app.js", "/static/js/api.js", "/static/js/ui.js", "/static/js/views.js",
   "/static/js/voice.js", "/static/js/evolution.js", "/static/js/modules.js", "/static/js/command.js", "/static/js/aimodels.js", "/static/js/sideapps.js", "/static/js/faceid.js", "/static/js/google.js", "/static/js/sysctl.js", "/static/js/network.js", "/static/js/commander.js", "/static/js/editor.js", "/static/js/devstudio.js", "/static/js/security.js", "/static/js/dbmanager.js", "/static/js/automation.js", "/static/js/media.js", "/static/js/mobile.js",
-  "/static/js/cyber.js", "/static/js/osint.js", "/static/js/github.js", "/static/js/registry.js",
+  "/static/js/cyber.js", "/static/js/osint.js", "/static/js/github.js", "/static/js/registry.js", "/static/js/forensics.js", "/static/js/threat.js",
   "/static/css/command.css", "/static/icons/jarvis.svg", "/static/icons/jarvis-192.png", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });

@@ -237,3 +237,5 @@ registry.agent("network", "Network Agent", "Interfaces, Wi-Fi, connections, open
 registry.agent("cyber", "Cybersecurity Agent", "Authorized security testing via HexStrike: scope, tool selection, assessments, vulnerability analysis and reports.")
 registry.agent("osint", "OSINT Agent", "Lawful research of publicly available information: username and domain/infrastructure intelligence, investigation cases, evidence and reports.")
 registry.agent("repos", "GitHub Repository Manager", "Discover, inspect and assess open-source GitHub repositories (activity, licence, dependencies, security, compatibility) before integration. Read-only; clones nothing.")
+registry.agent("forensics", "Digital Forensics Agent", "Read-only file examination (hashes, type, metadata, strings, signature scan, integrity baselines) with evidence cases and chain-of-custody reports. Originals are never modified.")
+registry.agent("threat", "Threat Intelligence Agent", "IOC extraction and classification, public CVE lookup, indicator reputation (when a key is configured) and YARA/Sigma rule management. A match is a signal, never proof.")

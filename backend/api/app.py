@@ -1265,6 +1265,10 @@ from backend.api.github_routes import router as github_router  # noqa: E402
 app.include_router(github_router)
 from backend.api.registry_routes import router as registry_router  # noqa: E402
 app.include_router(registry_router)
+from backend.api.forensics_routes import router as forensics_router  # noqa: E402
+app.include_router(forensics_router)
+from backend.api.threat_routes import router as threat_router  # noqa: E402
+app.include_router(threat_router)
 
 
 # ------------------------------------------------------------------ static web app
