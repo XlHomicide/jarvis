@@ -1263,6 +1263,8 @@ from backend.api.osint_routes import router as osint_router  # noqa: E402
 app.include_router(osint_router)
 from backend.api.github_routes import router as github_router  # noqa: E402
 app.include_router(github_router)
+from backend.api.registry_routes import router as registry_router  # noqa: E402
+app.include_router(registry_router)
 
 
 # ------------------------------------------------------------------ static web app
