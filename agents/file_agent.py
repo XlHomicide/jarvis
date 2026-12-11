@@ -159,4 +159,54 @@ def open_in_file_commander(a, ctx):
     kind = "desktop" if ctx.principal.client == "desktop" else "remote"
     side = "right" if a.get("panel") == "right" else "left"
     bus.publish("ui.command", {"client": kind, "action": "open", "app": "files", "route": f"files?{side}={quote(str(folder))}"})
+
+
+# ------------------------------------------------------------------ Download manager
+from core import downloads  # noqa: E402
+
+DOWNLOAD_PROPS = {
+    "url": {**STR, "description": "http:// or https:// URL to fetch"},
+    "filename": {**STR, "description": "Override the destination filename (default: taken from the URL)"},
+    "dest_dir": {**STR, "description": "Folder to save into (default: your Downloads folder)"},
+    "sha256": {**STR, "description": "Expected SHA-256 checksum – the file is deleted and the download marked "
+                                     "failed if it does not match"},
+}
+
+
+@registry.tool(F, "download_file", "Download a file from a URL with real, live progress (size, speed, ETA); "
+               "runs in the background and returns at once with a download id. Only http(s) URLs.",
+               _p(["url"], **DOWNLOAD_PROPS), risk="moderate")
+def download_file(a):
+    return downloads.start(a["url"], a.get("filename"), a.get("dest_dir"), a.get("sha256"))
+
+
+@registry.tool(F, "download_status", "Status of one download (bytes so far, total, speed, ETA, status), or the "
+               "recent downloads if no id is given.", _p(download_id={"type": "integer"}, limit={"type": "integer"}))
+def download_status(a):
+    return downloads.get(int(a["download_id"])) if a.get("download_id") else downloads.recent(int(a.get("limit") or 20))
+
+
+@registry.tool(F, "pause_download", "Pause an in-progress download (resumable later).",
+               _p(["download_id"], download_id={"type": "integer"}), risk="moderate")
+def pause_download(a):
+    return downloads.pause(int(a["download_id"]))
+
+
+@registry.tool(F, "resume_download", "Resume a paused or failed download from where it left off (falls back to "
+               "restarting if the server does not support resuming).",
+               _p(["download_id"], download_id={"type": "integer"}), risk="moderate")
+def resume_download(a):
+    return downloads.resume(int(a["download_id"]))
+
+
+@registry.tool(F, "cancel_download", "Cancel a queued or in-progress download and remove the partial file.",
+               _p(["download_id"], download_id={"type": "integer"}), risk="moderate")
+def cancel_download(a):
+    return downloads.cancel(int(a["download_id"]))
+
+
+@registry.tool(F, "retry_download", "Retry a download that failed, from where it left off.",
+               _p(["download_id"], download_id={"type": "integer"}), risk="moderate")
+def retry_download(a):
+    return downloads.retry(int(a["download_id"]))
     return {"shown": str(folder), "panel": side}

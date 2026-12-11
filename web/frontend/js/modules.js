@@ -1,6 +1,7 @@
 // Modules – integrated open-source capabilities: status, enable/disable, configuration, install/update, health.
 import { bus, del, get, isDesktop, post, put } from "./api.js";
 import { ago, card, empty, form, h, modal, pill, toast } from "./ui.js";
+import { discoveryPanel } from "./discovery.js";
 
 const btn = (label, onclick, cls = "") => h("button", { class: `btn ${cls}`, onclick }, label);
 const set = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
@@ -24,7 +25,7 @@ export async function modules(root) {
   const jobs = {};
   root.append(h("div", { class: "view-head" }, h("div", {}, h("h1", {}, "Modules"),
     h("div", { class: "sub" }, "Integrated capabilities – a module counts as operational only when its live health check succeeds")),
-    h("div", { class: "actions" }, btn("Check all", () => load(true), "primary"))), prefsBox, list);
+    h("div", { class: "actions" }, btn("Check all", () => load(true), "primary"))), prefsBox, list, h("div", { style: { marginTop: "16px" } }, discoveryPanel()));
 
   let data = [];
   async function load(refresh = false) {

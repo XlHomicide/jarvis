@@ -1,7 +1,7 @@
 """PS4 modding tools (the owner's own projects) as optional JARVIS modules: install, update, open.
 
 * BO2 PS4 Injector – github.com/XlHomicide/Black-ops2-injector-for-kali-linux- (Python / PySide6)
-* Arise Outfit RTM  – github.com/XlHomicide/RTM-tool-for-kali-               (.NET 8 / Avalonia)
+* ENKISH GTA RTM    – github.com/XlHomicide/RTM-tool-for-kali-               (.NET 8 / Avalonia)
 
 Both talk to the owner's own jailbroken PS4 (GoldHEN / ps4debug). JARVIS only installs and opens them; every
 console operation happens inside the tool's own window, under the owner's control – there is deliberately no AI tool
@@ -139,7 +139,7 @@ class DesktopApp(Module):
             run = self.last_run() or {}
             return {"opened": False, "already_open": True, "pids": already,
                     "where": "jarvis" if run.get("display") == self.screen_display() else "desktop"}
-        env = dict(os.environ)
+        env = {**os.environ, **self.launch_env()}
         env.setdefault("DISPLAY", ":0")
         if where == "jarvis":
             env["DISPLAY"] = self.start_screen()["display"]
@@ -175,9 +175,18 @@ class DesktopApp(Module):
                                             "slow when the disk is busy). Check again in a moment.",
                 "log": str(log)}
 
-    window_hint = ""        # start of the app's window title, for toolkits that do not set _NET_WM_PID (Avalonia)
+    def launch_env(self) -> dict:
+        """Extra environment the app needs when JARVIS (a systemd service) starts it – a service does not read ~/.zshrc."""
+        return {}
 
-    def _windows(self) -> list[tuple[str, str]]:
+    window_hint = ""        # start of the app's window title, for toolkits that do not set _NET_WM_PID (Avalonia)
+    window_hints: tuple[str, ...] = ()      # several possible title starts (an app whose splash and main window are named differently)
+
+    def _title_pattern(self) -> str:
+        hints = self.window_hints or ((self.window_hint,) if self.window_hint else ())
+        return "^(" + "|".join(re.escape(x) for x in hints) + ")" if hints else ""
+
+    def _windows(self, visible_only: bool = True) -> list[tuple[str, str]]:
         """(window id, title) of visible X11 windows that belong to the app. Matched by process id; when the toolkit
         does not record one, by the app's own window title – and only while the app's own process is running."""
         pids = self.running_pids()
@@ -191,19 +200,23 @@ class DesktopApp(Module):
             return subprocess.run(["xdotool", "getwindowname", w], capture_output=True, text=True, timeout=10, env=env).stdout.strip()
         out = []
         for pid in pids:
-            r = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(pid)], capture_output=True, text=True,
+            r = subprocess.run(["xdotool", "search", *(["--onlyvisible"] if visible_only else []), "--pid", str(pid)], capture_output=True, text=True,
                                timeout=10, env=env)
             out += [(w, name(w)) for w in r.stdout.split()]
-        if not out and self.window_hint:
-            r = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", f"^{re.escape(self.window_hint)}"],
+        if not out and self._title_pattern():
+            r = subprocess.run(["xdotool", "search", *(["--onlyvisible"] if visible_only else []), "--name", self._title_pattern()],
                                capture_output=True, text=True, timeout=10, env=env)
             out = [(w, name(w)) for w in r.stdout.split()]
         return [(w, t) for w, t in out if t]
 
     def window_title(self) -> str | None:
-        """Title of a visible X11 window belonging to the app (or None)."""
+        """Title of an X11 window belonging to the app (or None). A window that exists but is minimised or hidden is still the
+        app's window – reported with a note, so a running app is not shown as 'starting' for hours."""
         wins = self._windows()
-        return wins[0][1] if wins else None
+        if wins:
+            return wins[0][1]
+        hidden = self._windows(visible_only=False)
+        return f"{hidden[0][1]} (minimised or hidden)" if hidden else None
 
     def selftest(self):
         ok, detail = self.check_connection()
@@ -348,8 +361,18 @@ class DesktopApp(Module):
             return {"state": "stopped", "last_exit": code, "ended": run.get("ended")}
         if code not in (None, 0) and code != -signal.SIGTERM:
             return {"state": "crashed", "last_exit": code, "ended": run.get("ended"),
-                    "detail": f"last run ended with exit code {code} – see the log"}
+                    "detail": self.explain_crash(code)}
         return {"state": "stopped", "last_exit": code, "ended": run.get("ended")}
+
+    def explain_crash(self, code: int) -> str:
+        """Turn an exit code into the real reason where the app's own output says why."""
+        tail = "\n".join(_tail(self.log_path(), 60)).lower()
+        if re.search(r"you must install|framework[^\n]*was not found|install missing framework|aka\.ms/dotnet", tail):
+            return (f"exit code {code}: the .NET 8 runtime was not found by the program. Install it (sudo apt install dotnet-runtime-8.0) or "
+                    "install .NET 8 under ~/.dotnet – JARVIS sets DOTNET_ROOT for it automatically when ~/.dotnet exists.")
+        if "cannot open display" in tail or "xopendisplay" in tail:
+            return f"exit code {code}: the program could not open a display (no desktop session available to JARVIS)."
+        return f"last run ended with exit code {code} – see the log"
 
     def stop(self) -> dict:
         """Ask the app to close (SIGTERM to the app's own processes only – matched exactly, never by name)."""
@@ -545,25 +568,33 @@ class Bo2Injector(DesktopApp):
                 "Compiling .gsc source needs gsc-tool (see the tool's README) – JARVIS does not build it.")
 
 
-# ----------------------------------------------------------------------------- Arise Outfit RTM
+# ----------------------------------------------------------------------------- ENKISH GTA RTM (the owner's own app)
 def _dotnet() -> str | None:
     cand = Path.home() / ".dotnet/dotnet"
     return str(cand) if cand.exists() else shutil.which("dotnet")
 
 
 class AriseRtm(DesktopApp):
-    id = "arise-rtm"
-    name = "Arise Outfit RTM"
-    description = ("Your Linux port of the Arise RTM outfit editor for GTA V (PS4 1.57) on your own GoldHEN console: "
-                   "edits your character's outfits live over ps4debug. Outfit-only.")
+    id = "arise-rtm"                       # id kept so existing settings and tool names keep working
+    name = "ENKISH GTA RTM"
+    description = ("Your own RTM application (XlHomicide/RTM-Tool-for-kali-): a native Linux app for GTA V on your own GoldHEN-jailbroken "
+                   "PS4 – Dashboard, Outfit Studio, Vehicle Studio, Story Mode Studio, Memory Inspector, Console Manager, Payload Centre "
+                   "and Mod Menu Creator. JARVIS launches and supervises it; every console operation happens inside its own window.")
     homepage = "https://github.com/XlHomicide/RTM-tool-for-kali-"
-    requirements = "PS4 with GoldHEN, FW 14.00/14.02, GTA V 1.57; .NET 8 SDK only to (re)build"
+    requirements = "PS4 with GoldHEN, GTA V; .NET 8 SDK only to (re)build"
     agent = "ps4_tools"
     launch_tool = "open_arise_rtm"
     display_no = 52
-    window_hint = "Arise Outfit RTM"
+    window_hints = ("KISHIN", "ENKISH", "Arise Outfit RTM")      # main window "KISHIN REMASTERED – KISHIN RTM …", splash "ENKISH GTA RTM"
     repo_url = "https://github.com/XlHomicide/RTM-tool-for-kali-.git"
     default_dir = "~/RTM-tool-for-kali-"
+
+    def launch_env(self):
+        dn = _dotnet()
+        env = {"AVALONIA_TELEMETRY_OPTOUT": "1", "DOTNET_CLI_TELEMETRY_OPTOUT": "1"}
+        if dn and Path(dn).parent != Path("/usr/share/dotnet"):
+            env["DOTNET_ROOT"] = str(Path(dn).resolve().parent)       # the apphost finds .NET 8 here, not in the service's environment
+        return env
 
     def is_app_process(self, exe, argv):
         built = str(self.path() / "publish/AriseOutfitRtm.Gui")
@@ -624,6 +655,10 @@ class AriseRtm(DesktopApp):
             run_logged(["bash", str(path / "build.sh"), "publish"], progress, env=env, timeout=5400)
         return {"updated": f"{before} → {self.version()}"}
 
+    def _payloads(self) -> list[Path]:
+        d = self.path() / "publish/payload"
+        return sorted(d.glob("*.bin")) if d.is_dir() else []
+
     def _presets_dir(self) -> Path:
         return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "arise-outfit-rtm" / "presets"
 
@@ -643,9 +678,9 @@ class AriseRtm(DesktopApp):
             pass
         pre = self._presets_dir()
         presets = sorted(p.stem for p in pre.glob("*")) if pre.exists() else []
-        payload = self.path() / "publish/payload/ps4debug.bin"
+        payloads = self._payloads()
         return {"profile_dir": str(prof), "game": game, "offsets_file": (prof / "offsets.ini").exists(),
-                "presets_dir": str(pre), "presets": presets, "payload": str(payload) if payload.exists() else None,
+                "presets_dir": str(pre), "presets": presets, "payload": str(payloads[0]) if payloads else None, "payloads": [p.name for p in payloads],
                 "note": "The PS4 IP is typed in the tool's window each session; presets are saved by the tool itself."}
 
     def diagnose(self):
@@ -653,15 +688,16 @@ class AriseRtm(DesktopApp):
         prof = self._profile_dir()
         for f in ("game.ini", "offsets.ini"):
             res["checks"].append({"name": f"Profile {f}", "ok": (prof / f).exists(), "detail": str(prof / f)})
-        payload = self.path() / "publish/payload/ps4debug.bin"
-        res["checks"].append({"name": "ps4debug payload", "ok": payload.exists(), "detail": str(payload)})
+        pls = self._payloads()
+        res["checks"].append({"name": "Payload(s) shipped with the app", "ok": bool(pls),
+                              "detail": ", ".join(p.name for p in pls) if pls else f"no .bin in {self.path() / 'publish/payload'}"})
         res["checks"].append({"name": "Console", "ok": None,
                               "detail": "The console connection is made inside the tool (Connect PS4) – JARVIS does not probe it."})
         return res
 
     def instructions(self):
-        return ("Open it from here or ask JARVIS to open the Arise tool; connect to your PS4 inside the tool. "
-                "Changing outfits while online can get your account flagged by Rockstar – your call.")
+        return ("Open it from here or ask JARVIS to open the RTM tool; connect to your PS4 inside the tool. "
+                "Live changes while online can get your account flagged by Rockstar – your call.")
 
 
 bo2 = manager.register(Bo2Injector())
@@ -677,7 +713,7 @@ def open_bo2_injector(a):
 
 
 @manager.tool("arise-rtm", "open_arise_rtm",
-              "Open the owner's Arise Outfit RTM (GTA V outfit editor). where='desktop' (default): its own window on the "
+              "Open the owner's ENKISH GTA RTM application. where='desktop' (default): its own window on the "
               "desktop; where='jarvis': inside JARVIS (Side Applications page).",
               {"properties": {"where": {"type": "string", "enum": ["desktop", "jarvis"]}}})
 def open_arise_rtm(a):

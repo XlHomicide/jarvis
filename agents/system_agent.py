@@ -5,7 +5,7 @@ from core.computer_control import system
 from core.monitoring import monitor
 from core.orchestration.registry import registry
 from diagnostics import engine as diag
-from security.policy import classify_command
+from security.execution_prefs import classify_with_autonomy as classify_command
 
 S = "system"
 

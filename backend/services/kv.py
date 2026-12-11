@@ -42,6 +42,13 @@ DEFAULTS: dict[str, Any] = {
     "agent_models": {},             # specialist agent (or "background") -> "provider:model"
     "ai_effort": "low",             # Claude effort for chat: low (fastest) | medium | high
     "custom_ai_base_url": "",       # OpenAI-compatible server for the "custom" provider
+    "terminal_default_cwd": "~",    # working directory for new terminal sessions
+    "paper_starting_balance": 100000.0,   # virtual balance used the next time the paper account is reset
+    "paper_fee_pct": 0.0,           # simulated fee on paper trades, percent of order value
+    "landing_page": "hub",          # hub (circular navigation) | command (assistant screen)
+    "vpn_favourites": [],
+    "discord_default_language": "python",
+    "discord_default_prefix": "!",
     "stt_provider": "auto",         # auto (Fish Audio → OpenAI) | whisper (local first, then auto)
 }
 

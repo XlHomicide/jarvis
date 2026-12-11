@@ -44,6 +44,8 @@ class Tool:
     available: Callable[[], tuple[bool, str]] | None = None  # e.g. module operational? (hidden + refused if not)
 
     def is_available(self) -> tuple[bool, str]:
+        if self.agent in registry.paused_agents():
+            return False, f"The {self.agent} agent is paused. Resume it in JARVIS City."
         if self.available is None:
             return True, "ok"
         try:
@@ -82,6 +84,10 @@ class Registry:
     def __init__(self) -> None:
         self.tools: dict[str, Tool] = {}
         self.agents: dict[str, Agent] = {}
+        self.inflight: dict[int, tuple[str, str, float]] = {}   # live tool calls: id -> (agent, tool, started) – drives the City
+        self._inflight_seq = 0
+        self._paused: tuple[float, frozenset] = (0.0, frozenset())
+        self.duplicates: dict[str, int] = {}      # tool name -> times it was registered again (audit: scripts/audit.py)
 
     # ---- registration --------------------------------------------------------
     def agent(self, key: str, name: str, description: str) -> Agent:
@@ -95,6 +101,8 @@ class Registry:
         params.setdefault("properties", {})
 
         def deco(fn: Callable) -> Callable:
+            if name in self.tools:
+                self.duplicates[name] = self.duplicates.get(name, 0) + 1
             self.tools[name] = Tool(name, agent, description, params, fn, risk, local_approval_only)
             self.agents[agent].tools.append(name)
             return fn
@@ -143,8 +151,36 @@ class Registry:
 
         return self._run(tool, args, ToolContext(principal, conversation_id), risk)
 
+    # ---- agent pause / resume (a real switch: a paused agent's tools are hidden from the AI and refused)
+    def paused_agents(self) -> frozenset:
+        ts, cached = self._paused
+        if time.time() - ts < 2.0:
+            return cached
+        from backend.services import kv
+        cur = frozenset(kv.get("agents_paused", []) or [])
+        self._paused = (time.time(), cur)
+        return cur
+
+    def set_agent_paused(self, key: str, paused: bool) -> list[str]:
+        if key not in self.agents:
+            raise KeyError(f"Unknown agent '{key}'")
+        from backend.services import kv
+        cur = set(kv.get("agents_paused", []) or [])
+        (cur.add if paused else cur.discard)(key)
+        kv.set("agents_paused", sorted(cur))
+        self._paused = (0.0, frozenset())
+        bus.publish("agent.paused", {"agent": key, "paused": paused})
+        return sorted(cur)
+
+    def running(self) -> list[dict]:
+        return [{"agent": a, "tool": t, "since": st} for a, t, st in list(self.inflight.values())]
+
     def _run(self, tool: Tool, args: dict, ctx: ToolContext, risk: str) -> dict:
         start = time.time()
+        self._inflight_seq += 1
+        token = self._inflight_seq
+        self.inflight[token] = (tool.agent, tool.name, start)
+        bus.publish("agent.start", {"agent": tool.agent, "tool": tool.name})
         try:
             sig = inspect.signature(tool.handler)
             result = tool.handler(args, ctx) if len(sig.parameters) >= 2 else tool.handler(args)
@@ -154,6 +190,8 @@ class Registry:
             status = "error"
             out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             traceback.print_exc()
+        finally:
+            self.inflight.pop(token, None)
         ms = int((time.time() - start) * 1000)
         db.insert("agent_runs", agent=tool.agent, tool=tool.name, status=status, duration_ms=ms,
                   conversation_id=ctx.conversation_id, created_at=now())
@@ -240,3 +278,6 @@ registry.agent("repos", "GitHub Repository Manager", "Discover, inspect and asse
 registry.agent("forensics", "Digital Forensics Agent", "Read-only file examination (hashes, type, metadata, strings, signature scan, integrity baselines) with evidence cases and chain-of-custody reports. Originals are never modified.")
 registry.agent("threat", "Threat Intelligence Agent", "IOC extraction and classification, public CVE lookup, indicator reputation (when a key is configured) and YARA/Sigma rule management. A match is a signal, never proof.")
 registry.agent("aidev", "AI Development Agent", "Project analysis and an overview of JARVIS's development capability (Developer tools/Studio, multi-agent orchestration, repository manager, local models, build history). Read-only; acting on code stays with the Developer tools.")
+registry.agent("vpn", "VPN Agent", "Controls the real NetworkManager VPN/WireGuard connections: status, connect, disconnect, diagnose. Never claims protection it has not verified.")
+registry.agent("trading", "Trading Agent", "Paper trading (virtual money only) and the broker-connection architecture. Real orders are never placed by the AI.")
+registry.agent("discord", "Discord Bot Creator", "Generates, edits and runs Discord bot projects (Python / JavaScript).")

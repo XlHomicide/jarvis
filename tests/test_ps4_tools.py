@@ -193,10 +193,10 @@ def test_window_found_by_title_when_toolkit_sets_no_pid(monkeypatch):
         if argv[:4] == ["xdotool", "search", "--onlyvisible", "--name"]:
             out = "777\n"
         elif argv[:2] == ["xdotool", "getwindowname"]:
-            out = "Arise Outfit RTM — Linux (outfit-only)\n"
+            out = "KISHIN REMASTERED — KISHIN RTM 1.0.0 | Kali Linux Edition\n"
         return subprocess.CompletedProcess(argv, 0, out, "")
     monkeypatch.setattr(ps4_tools.subprocess, "run", fake_run)
-    assert m.window_title() == "Arise Outfit RTM — Linux (outfit-only)"
+    assert m.window_title() == "KISHIN REMASTERED — KISHIN RTM 1.0.0 | Kali Linux Edition"
     monkeypatch.setattr(type(m), "running_pids", lambda self: [])
     calls.clear()
     assert m.window_title() is None and calls == []          # no title match unless the app's own process runs
@@ -233,3 +233,36 @@ def test_screen_relay_and_password_desktop_only():
             with remote.websocket_connect(f"/api/sideapps/arise-rtm/screen/ws?token={tok}") as w:
                 w.receive_bytes()
         assert e.value.code == 4403
+
+
+def test_rtm_launch_sets_dotnet_root_for_service_environment(monkeypatch, tmp_path):
+    """Regression: the systemd service has no DOTNET_ROOT, so the published app exited with code 150 ('framework not found')."""
+    from modules import ps4_tools
+    fake = tmp_path / ".dotnet"
+    fake.mkdir()
+    (fake / "dotnet").write_text("")
+    monkeypatch.setattr(ps4_tools, "_dotnet", lambda: str(fake / "dotnet"))
+    env = ps4_tools.arise.launch_env()
+    assert env["DOTNET_ROOT"] == str(fake)
+
+
+def test_crash_is_explained_from_the_apps_own_output(monkeypatch, tmp_path):
+    from modules import ps4_tools
+    log = tmp_path / "app.log"
+    log.write_text("You must install or update .NET to run this application.\nThe framework 'Microsoft.NETCore.App', version '8.0.0' was not found.\n")
+    monkeypatch.setattr(ps4_tools.arise, "log_path", lambda: log)
+    msg = ps4_tools.arise.explain_crash(150)
+    assert ".NET 8 runtime was not found" in msg and "150" in msg
+    log.write_text("Segmentation fault\n")
+    assert "see the log" in ps4_tools.arise.explain_crash(139)
+
+
+def test_hidden_window_counts_as_open(monkeypatch):
+    from modules import ps4_tools
+    calls = []
+
+    def fake_windows(self, visible_only=True):
+        calls.append(visible_only)
+        return [] if visible_only else [("1", "BO2 PS4 Injector 1.0.0")]
+    monkeypatch.setattr(ps4_tools.DesktopApp, "_windows", fake_windows)
+    assert ps4_tools.bo2.window_title() == "BO2 PS4 Injector 1.0.0 (minimised or hidden)" and calls == [True, False]

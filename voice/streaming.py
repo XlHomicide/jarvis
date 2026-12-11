@@ -225,6 +225,9 @@ class SpeechStream:
                 done = time.time()
                 self.metrics["segments"].append({"seq": seq, "chars": len(text), "queued": round(queued_at - self.t0, 3),
                                                  "synth_s": round(done - t, 3), "ready": round(done - self.t0, 3)})
+                if seq == 0:
+                    from core import perf
+                    perf.record("voice_ttfa", ms=round((done - self.t0) * 1000, 1), stream_id=self.id)
                 bus.publish("voice.segment", {"stream_id": self.id, "conversation_id": self.cid, "seq": seq,
                                               "text": text, "url": f"/api/voice/segment/{key}.mp3"})
                 count += 1

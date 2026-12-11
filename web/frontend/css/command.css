@@ -22,7 +22,7 @@ body {
 }
 
 /* the command view fills the main area without page scrolling */
-main:has(> .cc-view) { padding: 14px 16px; overflow: hidden; }
+main:has(> .cc-view:not([hidden])) { padding: 14px 16px; overflow: hidden; }
 .cc-view { height: 100%; animation: fadein .5s ease; }
 .cc { height: 100%; display: grid; grid-template-columns: minmax(220px, 260px) minmax(0, 1fr) minmax(220px, 260px); gap: 14px; }
 
@@ -144,7 +144,7 @@ main:has(> .cc-view) { padding: 14px 16px; overflow: hidden; }
   .cc-side.right { display: none; }
 }
 @media (max-width: 820px) {   /* iPhone */
-  main:has(> .cc-view) { padding: 8px 10px calc(8px + var(--safe-b)); }
+  main:has(> .cc-view:not([hidden])) { padding: 8px 10px calc(8px + var(--safe-b)); }
   .cc-view { height: calc(100dvh - 78px - env(safe-area-inset-top, 0px) - var(--safe-b)); }
   .cc { grid-template-columns: 1fr; }
   .cc-side { display: none; }

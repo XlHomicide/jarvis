@@ -86,7 +86,26 @@ CRYPTO_IDS = {"BTC": "bitcoin", "ETH": "ethereum", "SOL": "solana", "XRP": "ripp
               "ADA": "cardano", "BNB": "binancecoin", "LTC": "litecoin", "DOT": "polkadot", "AVAX": "avalanche-2"}
 
 
+_CRYPTO_CACHE: dict[str, tuple[float, dict]] = {}
+
+
 def crypto_price(symbol: str) -> dict:
+    """CoinGecko quote, cached for 30 s (the free API rate-limits). On failure the last real quote is returned, labelled with its age."""
+    key = symbol.upper()
+    hit = _CRYPTO_CACHE.get(key)
+    if hit and time.time() - hit[0] < QUOTE_TTL:
+        return hit[1]
+    try:
+        q = _crypto_fetch(symbol)
+    except (httpx.HTTPError, ValueError):
+        if hit:
+            return {**hit[1], "stale_seconds": int(time.time() - hit[0])}
+        raise
+    _CRYPTO_CACHE[key] = (time.time(), q)
+    return q
+
+
+def _crypto_fetch(symbol: str) -> dict:
     cid = CRYPTO_IDS.get(symbol.upper(), symbol.lower())
     r = httpx.get("https://api.coingecko.com/api/v3/simple/price", headers=UA, timeout=15,
                   params={"ids": cid, "vs_currencies": "usd,gbp", "include_24hr_change": "true"})
@@ -98,20 +117,60 @@ def crypto_price(symbol: str) -> dict:
             "change_24h_pct": round(d.get("usd_24h_change") or 0, 2), "source": "coingecko.com", "ts": time.time()}
 
 
-def stock_price(symbol: str) -> dict:
-    s = symbol.lower()
-    if "." not in s and not s.startswith("^"):
-        s += ".us"
-    r = httpx.get("https://stooq.com/q/l/", params={"s": s, "f": "sd2t2ohlcv", "h": "", "e": "csv"},
-                  headers=UA, timeout=15)
-    r.raise_for_status()
-    row = next(csv.DictReader(io.StringIO(r.text)))
-    if row.get("Close") in (None, "N/D"):
+YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}"
+BROWSER_UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"}
+
+
+_CHART_CACHE: dict[tuple, tuple[float, dict]] = {}
+QUOTE_TTL, HISTORY_TTL = 30, 600
+
+
+def yahoo_chart(symbol: str, range_: str = "5d", interval: str = "1d") -> dict:
+    """Yahoo Finance chart result for a stock/ETF/index (e.g. AAPL, SPY, ^GSPC). Raises ValueError on no data.
+    Results are cached briefly (the endpoint rate-limits). If the source fails, the last real result is returned with
+    ``_stale_seconds`` set so callers can say how old it is – it is never silently presented as current."""
+    key = (symbol.upper(), range_, interval)
+    ttl = QUOTE_TTL if range_ in ("1d", "5d") else HISTORY_TTL
+    hit = _CHART_CACHE.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    try:
+        res = _yahoo_fetch(symbol, range_, interval)
+    except (httpx.HTTPError, ValueError) as exc:
+        if hit and not isinstance(exc, ValueError):
+            return {**hit[1], "_stale_seconds": int(time.time() - hit[0])}
+        raise
+    _CHART_CACHE[key] = (time.time(), res)
+    return res
+
+
+def _yahoo_fetch(symbol: str, range_: str, interval: str) -> dict:
+    r = httpx.get(YAHOO.format(sym=symbol.upper().replace("^", "%5E")), params={"range": range_, "interval": interval},
+                  headers=BROWSER_UA, timeout=15)
+    if r.status_code == 404:
         raise ValueError(f"No quote for '{symbol}'")
-    o, c = float(row["Open"]), float(row["Close"])
-    return {"symbol": symbol.upper(), "kind": "stock", "price": c, "open": o, "high": float(row["High"]),
-            "low": float(row["Low"]), "change_pct": round((c - o) / o * 100, 2) if o else None,
-            "date": row["Date"], "time": row["Time"], "source": "stooq.com", "ts": time.time()}
+    r.raise_for_status()
+    d = r.json().get("chart", {})
+    if d.get("error") or not d.get("result"):
+        raise ValueError(f"No quote for '{symbol}': {(d.get('error') or {}).get('description', 'no data')}")
+    return d["result"][0]
+
+
+def stock_price(symbol: str) -> dict:
+    """Quote from Yahoo Finance's public chart endpoint (stooq now blocks scripted requests behind a JS challenge)."""
+    res = yahoo_chart(symbol)
+    m = res["meta"]
+    px = m.get("regularMarketPrice")
+    if px is None:
+        raise ValueError(f"No quote for '{symbol}'")
+    prev = m.get("chartPreviousClose") or m.get("previousClose")
+    t = m.get("regularMarketTime")
+    stale = res.get("_stale_seconds")
+    return {"symbol": symbol.upper(), "kind": "stock", "price": float(px), "open": None, "stale_seconds": stale, "high": m.get("regularMarketDayHigh"),
+            "low": m.get("regularMarketDayLow"), "previous_close": prev, "currency": m.get("currency"),
+            "change_pct": round((px - prev) / prev * 100, 2) if prev else None,
+            "date": time.strftime("%Y-%m-%d", time.gmtime(t)) if t else None, "time": time.strftime("%H:%M:%S", time.gmtime(t)) if t else None,
+            "source": "finance.yahoo.com", "ts": time.time() - (stale or 0)}
 
 
 def price(symbol: str, kind: str | None = None) -> dict:

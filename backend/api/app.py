@@ -51,16 +51,19 @@ async def lifespan(app: FastAPI):
     verified = updater.verify_after_restart()
     if verified:
         log.info("post-update verification: %s", verified)
-    try:
-        capabilities.discover()
-    except Exception:
-        log.exception("capability discovery failed")
     scheduler.start()
     try:
         from modules import manager as _modules
         _modules.warm()   # module health checks run in the background; chats never wait for them
     except Exception:
         log.exception("module warm-up failed")
+    try:
+        # must run *after* modules.warm(): warm() marks every module "checking" first, so capability discovery's
+        # per-module health() call takes that fast placeholder instead of running a full synchronous check itself
+        # (previously this ran first and blocked startup for minutes – one module launches a sandboxed browser).
+        capabilities.discover()
+    except Exception:
+        log.exception("capability discovery failed")
     if not os.environ.get("JARVIS_OFFLINE_TESTS"):
         from core.intelligence import providers as _providers
         _providers.warm()  # AI libraries + connections + model lists ready before the first question
@@ -467,7 +470,12 @@ def decide(aid: int, body: Decision, p: Principal = Auth):
 
 @app.get("/api/operations")
 def operations(limit: int = 100, p: Principal = Auth):
-    return db.query("SELECT * FROM operations ORDER BY id DESC LIMIT ?", (min(limit, 500),))
+    from core.errors import explain_dict
+    rows = db.query("SELECT * FROM operations ORDER BY id DESC LIMIT ?", (min(limit, 500),))
+    for r in rows:
+        if r.get("status") in ("error", "failed", "refused"):
+            r["explanation"] = explain_dict(r.get("result"))
+    return rows
 
 
 @app.get("/api/agents")
@@ -510,6 +518,18 @@ def sys_snapshot(p: Principal = Auth):
 @app.get("/api/system/history")
 def sys_history(hours: int = 6, p: Principal = Auth):
     return monitor.history(min(hours, 168))
+
+
+@app.get("/api/perf/recent")
+def perf_recent(kind: str | None = None, limit: int = 200, p: Principal = Auth):
+    from core import perf
+    return perf.recent(kind, min(limit, 500))
+
+
+@app.get("/api/perf/summary")
+def perf_summary(p: Principal = Auth):
+    from core import perf
+    return perf.summary()
 
 
 def _dbcall(fn, *args):
@@ -1180,6 +1200,17 @@ def settings_put(body: PrefsIn, p: Principal = Auth):
                 raise HTTPException(400, "voice_buffer_s must be a number of seconds")
             if not 0 <= v <= 10:
                 raise HTTPException(400, "voice_buffer_s must be between 0 and 10 seconds")
+        if k in ("paper_starting_balance", "paper_fee_pct"):
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                raise HTTPException(400, f"{k} must be a number")
+            if (k == "paper_starting_balance" and v <= 0) or (k == "paper_fee_pct" and not 0 <= v <= 10):
+                raise HTTPException(400, "paper_starting_balance must be positive; paper_fee_pct between 0 and 10")
+        if k == "landing_page" and v not in ("hub", "command"):
+            raise HTTPException(400, "landing_page must be hub or command")
+        if k == "discord_default_language" and v not in ("python", "javascript"):
+            raise HTTPException(400, "discord_default_language must be python or javascript")
         if k == "ai_effort" and v not in ("low", "medium", "high"):
             raise HTTPException(400, "ai_effort must be low, medium or high")
         if k == "ai_provider":
@@ -1273,6 +1304,127 @@ from backend.api.aidev_routes import router as aidev_router  # noqa: E402
 app.include_router(aidev_router)
 from backend.api.research_routes import router as research_router  # noqa: E402
 app.include_router(research_router)
+from backend.api.downloads_routes import router as downloads_router  # noqa: E402
+app.include_router(downloads_router)
+from backend.api.vpn_routes import router as vpn_router  # noqa: E402
+app.include_router(vpn_router)
+from backend.api.privacy_routes import router as privacy_router  # noqa: E402
+app.include_router(privacy_router)
+from backend.api.city_routes import router as city_router  # noqa: E402
+app.include_router(city_router)
+from backend.api.trading_routes import router as trading_router  # noqa: E402
+app.include_router(trading_router)
+from backend.api.discord_routes import router as discord_router  # noqa: E402
+app.include_router(discord_router)
+from backend.api.terminal_routes import router as terminal_router  # noqa: E402
+app.include_router(terminal_router)
+from backend.api.discovery_routes import router as discovery_router  # noqa: E402
+app.include_router(discovery_router)
+
+
+# ------------------------------------------------------------------ system monitor (component status, real sources only)
+@app.get("/api/monitor")
+async def monitor_summary(p: Principal = Auth):
+    import os as _os
+    import psutil
+    from core import downloads as _dl, terminal as _term, vpn as _vpn
+    from modules.manager import manager as _mm
+
+    def build():
+        me = psutil.Process(_os.getpid())
+        vpn_st = _vpn.status(with_ip=False)
+        mods = [{"id": mid, "name": m.name, "enabled": m.enabled, "status": (_mm._health.get(mid) or {}).get("status", "unchecked")}
+                for mid, m in _mm.modules.items()]
+        kokoro = (_mm._health.get("kokoro") or {})
+        dls = [d for d in _dl.recent(50) if d["status"] in ("queued", "downloading")]
+        return {
+            "snapshot": monitor.snapshot(),
+            "backend": {"status": "running", "version": VERSION, "pid": me.pid, "uptime_s": time.time() - me.create_time(),
+                        "rss": me.memory_info().rss, "threads": me.num_threads(), "ws_clients": bus.client_count},
+            "frontend": {"status": "served", "detail": f"{WEB_DIR} served at /static; {bus.client_count} live client(s)"},
+            "voice": {"status": kokoro.get("status", "unchecked"), "detail": kokoro.get("connected_detail") or kokoro.get("error")},
+            "modules": mods,
+            "terminal": {"sessions": [t for t in _term.list_sessions()]},
+            "downloads": {"active": len(dls), "items": dls},
+            "vpn": {"connected": vpn_st.get("connected", False), "profile": vpn_st.get("profile"), "error": vpn_st.get("error")},
+        }
+    return await asyncio.to_thread(build)
+
+
+# ------------------------------------------------------------------ emergency stop + execution preferences
+@app.post("/api/emergency_stop")
+def emergency_stop(p: Principal = Auth):
+    """Stop everything JARVIS is actively doing on this machine right now: background shell jobs, in-progress
+    downloads, and any speech being generated or played. Does not touch module install/update jobs already
+    mid-step (those finish or fail on their own) or anything already completed."""
+    from core import downloads as _dl
+    from core.computer_control import jobs as _jobs
+    from voice import fish_audio, streaming
+    stopped_jobs = _jobs.stop_all()
+    stopped_downloads = _dl.cancel_all()
+    stopped_local_speaker = fish_audio.speaker.stop()           # both must run unconditionally – no short-circuit
+    stopped_streamed_segments = bool(streaming.cancel_all())
+    stopped_speech = stopped_local_speaker or stopped_streamed_segments
+    from core import terminal as _term
+    interrupted = 0
+    for t in _term.list_sessions():
+        if t["alive"] and t.get("foreground") not in (None, "bash", "zsh", "sh", "fish"):
+            try:
+                _term.get(t["id"]).interrupt()      # Ctrl+C to the running program; the shell itself stays open
+                interrupted += 1
+            except Exception:
+                pass
+    result = {"terminal_programs_interrupted": interrupted, "background_jobs_stopped": stopped_jobs, "downloads_cancelled": stopped_downloads,
+              "speech_stopped": bool(stopped_speech)}
+    from security.policy import audit as _audit
+    _audit(p, "emergency_stop", {}, "ok", result, "system", "moderate")
+    bus.publish("emergency.stop", result)
+    return result
+
+
+@app.get("/api/execution-preferences")
+def execution_preferences_list(p: Principal = Auth):
+    from security.execution_prefs import categories
+    return categories()
+
+
+class ExecutionPreferenceIn(BaseModel):
+    key: str
+    enabled: bool
+
+
+class PresetIn(BaseModel):
+    preset: str
+    enabled: bool = True
+
+
+@app.post("/api/execution-preferences/preset")
+def execution_preferences_preset(body: PresetIn, p: Principal = Auth):
+    """Turn a named group of ordinary development categories on/off in one step (desktop only)."""
+    if not p.is_local:
+        raise HTTPException(403, "Execution preferences can only be changed from the desktop app.")
+    from security.execution_prefs import PRESETS, apply_preset
+    from security.policy import audit as _audit
+    try:
+        allowed = apply_preset(body.preset, body.enabled)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    _audit(p, "execution_preference.preset", body.model_dump(), "ok", {"categories": PRESETS[body.preset]}, "system", "moderate")
+    return {"auto_approve": allowed, "preset_categories": PRESETS[body.preset]}
+
+
+@app.put("/api/execution-preferences")
+def execution_preferences_set(body: ExecutionPreferenceIn, p: Principal = Auth):
+    if not p.is_local:
+        raise HTTPException(403, "Execution preferences can only be changed from the desktop app.")
+    from security.execution_prefs import set_auto_approved
+    from security.policy import audit as _audit
+    try:
+        allowed = set_auto_approved(body.key, body.enabled)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    _audit(p, "execution_preference.set", {"key": body.key, "enabled": body.enabled}, "ok", allowed, "system", "moderate")
+    return {"auto_approve": allowed}
 
 
 # ------------------------------------------------------------------ static web app

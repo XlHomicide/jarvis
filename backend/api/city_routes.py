@@ -1,0 +1,48 @@
+"""/api/city – real-state snapshot for the City view, agent pause/resume, agent logs. Module actions reuse /api/modules."""
+from __future__ import annotations
+
+import asyncio
+
+from fastapi import APIRouter, Depends, HTTPException
+
+from backend.api.app import local_only, principal
+from core import city
+from core.orchestration.registry import registry
+from security.auth import Principal
+from security.policy import audit
+
+router = APIRouter(prefix="/api/city")
+Auth = Depends(principal)
+
+
+@router.get("")
+async def get_city(fresh: bool = False, p: Principal = Auth):
+    return await asyncio.to_thread(city.snapshot, fresh)
+
+
+@router.get("/agents/{key}/activity")
+def activity(key: str, p: Principal = Auth):
+    try:
+        return city.agent_activity(key)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@router.post("/agents/{key}/pause")
+def pause(key: str, p: Principal = Depends(local_only)):
+    try:
+        registry.set_agent_paused(key, True)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc))
+    audit(p, "agent.pause", {"agent": key}, "ok", None, "system", "moderate")
+    return {"agent": key, "paused": True}
+
+
+@router.post("/agents/{key}/resume")
+def resume(key: str, p: Principal = Depends(local_only)):
+    try:
+        registry.set_agent_paused(key, False)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc))
+    audit(p, "agent.resume", {"agent": key}, "ok", None, "system", "moderate")
+    return {"agent": key, "paused": False}
