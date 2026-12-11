@@ -37,10 +37,12 @@ _KEYISH = re.compile(r"(sk-[A-Za-z0-9_\-]{8,}|sk-ant-[A-Za-z0-9_\-]{8,}|AIza[0-9
 def redact(text: Any) -> str:
     """Remove anything that looks like a credential from a message before it is shown or logged."""
     s = str(text)
-    for name in ("openai_api_key", "anthropic_api_key", "gemini_api_key", "custom_ai_api_key"):
-        v = config.get(name)
-        if v and len(v) >= 8:
+    try:
+        from core import credentials
+        for v in credentials.all_secret_values():          # every saved provider key, built-in or added by the owner
             s = s.replace(v, "[redacted]")
+    except Exception:                                       # redaction must never fail a request
+        pass
     return _KEYISH.sub("[redacted]", s)
 
 
@@ -102,6 +104,27 @@ class Provider:
 
     def _discover(self) -> list[str]:
         raise NotImplementedError
+
+    def test_connection(self, model: str | None = None) -> dict:
+        """Prove the key works by asking the provider itself: a model-list request is authenticated and costs no tokens.
+        Never reports success unless the provider answered. If the endpoint has no model list, say so instead of guessing."""
+        t0 = time.time()
+        ok, why = self.configured()
+        if not ok:
+            return {"ok": False, "kind": "not_configured", "detail": why, "seconds": 0}
+        try:
+            ids = self.list_models(refresh=True)
+        except ProviderError as exc:
+            return {"ok": False, "kind": exc.kind, "detail": str(exc), "seconds": round(time.time() - t0, 2)}
+        res = {"ok": True, "detail": f"{self.name} accepted the key and listed {len(ids)} model(s).", "models": len(ids),
+               "seconds": round(time.time() - t0, 2)}
+        chosen = model or model_for(self.id)
+        if chosen:
+            res["model"] = chosen
+            res["model_available"] = (chosen in ids) if ids else None      # None = the provider returned no list to check against
+            if ids and chosen not in ids:
+                res["detail"] += f" The selected model '{chosen}' is NOT in that list."
+        return res
 
     # ---- one model turn
     def round(self, model: str, messages: list[dict], tools: list[dict], on_text: Callable[[str], None] | None = None,
@@ -286,6 +309,34 @@ class OllamaProvider(OpenAICompatible):
             return ""
 
 
+class ListedProvider(OpenAICompatible):
+    """OpenAI-compatible hosted provider (OpenRouter, DeepSeek, Groq, Mistral…). Models come from the provider's own /models
+    list – none is assumed – so the owner picks one that really exists on their account."""
+    SKIP = ("embed", "moderation", "whisper", "tts", "transcri", "audio", "ocr", "guard", "rerank", "image", "vision-preview", "speech")
+
+    def __init__(self, id, name, key_name, base_url):
+        super().__init__(id, name, key_name, needs_key=True, base_url=base_url)
+
+    def default_model(self):
+        return ""
+
+    def _discover(self):
+        return [m.id for m in self.client().models.list() if not any(x in m.id.lower() for x in self.SKIP)]
+
+
+class UserProvider(ListedProvider):
+    """A provider the owner added (any OpenAI-compatible endpoint). Its key is stored under provider_key.<id>."""
+
+    def __init__(self, id, name, base_url):
+        super().__init__(id, name, f"{config.PROVIDER_KEY_PREFIX}{id}", base_url)
+        self.user_added = True
+
+    def configured(self):
+        if not self.base_url:
+            return False, f"{self.name}: no server address"
+        return True, "configured"
+
+
 class CustomProvider(OpenAICompatible):
     def __init__(self):
         super().__init__("custom", "Custom (OpenAI-compatible)", "custom_ai_api_key", needs_key=False)
@@ -424,8 +475,30 @@ class AnthropicProvider(Provider):
 
 
 # ------------------------------------------------------------------ registry + selection
-PROVIDERS: dict[str, Provider] = {p.id: p for p in (OpenAIProvider(), AnthropicProvider(), GeminiProvider(),
-                                                     OllamaProvider(), CustomProvider())}
+PROVIDERS: dict[str, Provider] = {p.id: p for p in (
+    OpenAIProvider(), AnthropicProvider(), GeminiProvider(),
+    ListedProvider("openrouter", "OpenRouter", "openrouter_api_key", "https://openrouter.ai/api/v1"),
+    ListedProvider("deepseek", "DeepSeek", "deepseek_api_key", "https://api.deepseek.com"),
+    ListedProvider("groq", "Groq", "groq_api_key", "https://api.groq.com/openai/v1"),
+    ListedProvider("mistral", "Mistral", "mistral_api_key", "https://api.mistral.ai/v1"),
+    OllamaProvider(), CustomProvider())}
+BUILTIN_IDS = tuple(PROVIDERS)
+
+
+def load_user_providers() -> None:
+    """(Re)register the providers the owner added (Settings → AI Providers). Safe to call repeatedly."""
+    from backend.services import kv
+    try:
+        wanted = list(kv.get("custom_providers", []) or [])
+    except Exception:
+        return
+    for pid in [k for k, p in PROVIDERS.items() if getattr(p, "user_added", False) and k not in {c["id"] for c in wanted}]:
+        PROVIDERS.pop(pid, None)
+    for c in wanted:
+        cur = PROVIDERS.get(c["id"])
+        if isinstance(cur, UserProvider) and cur.base_url == c["base_url"] and cur.name == c["name"]:
+            continue
+        PROVIDERS[c["id"]] = UserProvider(c["id"], c["name"], c["base_url"])
 
 
 def warm() -> None:
