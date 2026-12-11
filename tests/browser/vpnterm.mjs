@@ -13,14 +13,20 @@ const body = () => page.locator("#main").innerText();
 await page.goto(BASE + "/#/vpn"); await page.waitForTimeout(3000);
 let t = await body();
 log("VPN page: banner shows nothing active yet", /Active now/.test(t) && /Disconnected/.test(t));
-log("VPN page: NordVPN reported as not installed (real detection) with install assistant", /nordvpn is not installed/i.test(t) && await page.getByRole("button", { name: "Show the official installer" }).isVisible());
-await page.getByRole("button", { name: "Show the official installer" }).click(); await page.waitForTimeout(3500);
-const modal = await page.locator(".modal").innerText().catch(() => "");
-log("official installer is shown for READING (url + sha256), not run", /nordcdn\.com/.test(modal) && /SHA-256 [0-9a-f]{64}/.test(modal) && /does not run this/.test(modal) || /Could not fetch/.test(await page.locator("#toasts").innerText()), modal.slice(0, 90).replace(/\n/g, " "));
-await page.keyboard.press("Escape"); await page.locator(".modal-bg").click({ position: { x: 5, y: 5 } }).catch(() => {});
-await page.getByRole("button", { name: "Cancel" }).click().catch(() => {});
-// Tor tab, real tor
-await page.getByRole("button", { name: "Tor", exact: true }).click(); await page.waitForTimeout(1500);
+const ov = await api("/api/privacy/overview");
+if (ov.nordvpn.installed) {   // NordVPN is now installed on this machine: assert the real detection instead of the installer path
+  log("VPN page: NordVPN reported as installed (real detection), no installer offered", !/nordvpn is not installed/i.test(t) && !(await page.getByRole("button", { name: "Show the official installer" }).count()), `installed=${ov.nordvpn.installed} connected=${ov.nordvpn.connected}`);
+  log("VPN page: no Tor tab any more (Tor has its own Tor Centre page)", (await page.getByRole("button", { name: "Tor", exact: true }).count()) === 0);
+} else {
+  log("VPN page: NordVPN reported as not installed (real detection) with install assistant", /nordvpn is not installed/i.test(t) && await page.getByRole("button", { name: "Show the official installer" }).isVisible());
+  await page.getByRole("button", { name: "Show the official installer" }).click(); await page.waitForTimeout(3500);
+  const modal = await page.locator(".modal").innerText().catch(() => "");
+  log("official installer is shown for READING (url + sha256), not run", /nordcdn\.com/.test(modal) && /SHA-256 [0-9a-f]{64}/.test(modal) && /does not run this/.test(modal) || /Could not fetch/.test(await page.locator("#toasts").innerText()), modal.slice(0, 90).replace(/\n/g, " "));
+  await page.keyboard.press("Escape"); await page.locator(".modal-bg").click({ position: { x: 5, y: 5 } }).catch(() => {});
+  await page.getByRole("button", { name: "Cancel" }).click().catch(() => {});
+}
+// Tor Centre (its own page), real tor
+await page.goto(BASE + "/#/tor"); await page.waitForTimeout(2500);
 log("Tor tab: shows installed + STOPPED", /STOPPED/.test(await body()) && !/tor is not installed/i.test(await body()));
 await page.getByRole("button", { name: "Start Tor" }).click();
 let sawProgress = false, connected = false, shot = false;
@@ -39,14 +45,14 @@ await page.getByRole("button", { name: /Restart/ }).click(); await page.waitForT
 await page.getByRole("button", { name: "Stop Tor" }).click(); await page.waitForTimeout(2500);
 const bad = await fetch(BASE + "/api/tor/config", { method: "PUT", headers: H, body: JSON.stringify({ exit_countries: ["gbr"] }) });
 log("invalid Tor config is rejected with a clear message", bad.status === 400 && /two-letter/.test((await bad.json()).detail));
-await page.getByRole("button", { name: "Other VPN profiles" }).click(); await page.waitForTimeout(1500);
+await page.goto(BASE + "/#/vpn"); await page.waitForTimeout(2000); await page.getByRole("button", { name: "Other VPN profiles" }).click(); await page.waitForTimeout(1500);
 log("Other VPN tab (NetworkManager profiles) still works", /profiles \(\d+\)/i.test(await body()));
 
 // ---------------------------------------------------------------- Terminal
 await page.goto(BASE + "/#/terminal"); await page.waitForTimeout(2500);
 const mk = async (cwd) => { await page.getByText("+ New terminal").click(); await page.waitForTimeout(400); await page.locator(".modal input").fill(cwd); await page.getByRole("button", { name: "Open", exact: true }).click(); await page.waitForTimeout(2000); };
 await mk("/tmp"); await mk("/var");
-const tabs = await page.locator(".tabs .tab, .tabs button").allInnerTexts(); log("multiple terminal sessions / tabs", tabs.filter((x) => /Terminal/.test(x)).length >= 2, tabs.join(" | "));
+const tabs = await page.locator(".tabs .tab, .tabs button").allInnerTexts(); log("multiple terminal sessions / tabs", tabs.filter((x) => /Terminal/i.test(x)).length >= 2, tabs.join(" | "));
 const rows = () => page.locator(".xterm-rows:visible").first().innerText();
 await page.locator(".xterm:visible").first().click(); await page.keyboard.type("pwd\n"); await page.waitForTimeout(900);
 log("second session runs in its own directory", /^\/var$/m.test(await rows()));

@@ -15,6 +15,12 @@ router = APIRouter(prefix="/api/city")
 Auth = Depends(principal)
 
 
+@router.get("/status")
+async def get_status(fresh: bool = False, p: Principal = Auth):
+    """One real status per application building (JARVIS City)."""
+    return await asyncio.to_thread(city.app_status, fresh)
+
+
 @router.get("")
 async def get_city(fresh: bool = False, p: Principal = Auth):
     return await asyncio.to_thread(city.snapshot, fresh)

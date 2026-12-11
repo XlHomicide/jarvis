@@ -88,6 +88,9 @@ class Scheduler:
                 if self._every("automations", 15) and not (self._auto and not self._auto.done()):
                     from core import automations
                     self._auto = asyncio.create_task(self._run("automations", automations.tick))
+                if self._every("workflows", 15):
+                    from core import workflows
+                    await self._run("workflows", workflows.tick)
                 if self._every("reminders", 15):
                     await self._run("reminders", self._deliver_reminders)
                 if kv.get("briefing_enabled", True) and self._daily_at("briefing", kv.get("briefing_time", "07:30")):

@@ -21,6 +21,24 @@ if os.environ.get("TEST_CITY_QUOTES"):                     # UI tests only: dete
             return [{"symbol": s, "name": n, "price": None, "error": "TEST FIXTURE: provider unavailable"} for s, n in uni]
         return [{"symbol": s, "name": n, "price": 50000.0 if s == "BTC" else 100.0 + i, "change_pct": (1.5 if i % 2 == 0 else -0.8), "volume": 1000.0, "currency": "USD", "source": "TEST FIXTURE", "stale_seconds": None} for i, (s, n) in enumerate(uni)]
     market.quotes = _cq
+if os.environ.get("TEST_FAKE_MODEL"):                      # UI tests only: a scripted language model so agent tasks run through the REAL queue/tools/database without API credit
+    import json as _json
+    from core.intelligence import providers as _prov, engine as _eng
+    class _R:
+        def __init__(self, content="", calls=None):
+            self.content, self.calls, self.native = content, calls or [], None
+    class _Fake:
+        def round(self, model, messages, tools, native=None, purpose=""):
+            text = _json.dumps(messages)
+            time.sleep(8 if ("slow" in text.lower() or "ADDTASK" in text) else 1.2)         # long enough for a UI to observe it running, stop it, ...
+            if "FAILME" in text:
+                raise RuntimeError("scripted provider failure")
+            if "ADDTASK" in text and not any(m["role"] == "tool" for m in messages):
+                return _R("", [{"id": "t1", "name": "add_task", "arguments": _json.dumps({"title": "created by an agent"})}])
+            return _R("UI test agent answer")
+    _prov.agent_selection = lambda a: ("fake", "scripted")
+    _prov.get = lambda pid: _Fake()
+    _eng.complete = lambda prompt, *a, **k: (_json.dumps([{"role": "research", "instruction": "gather facts for the goal", "depends_on": []}, {"role": "coding", "instruction": "implement from the facts", "depends_on": [0]}]) if "Split this goal" in prompt else "COMBINED RESULT")
 from backend.api import app as appmod
 
 
@@ -29,8 +47,9 @@ def jobs():
     from modules.manager import manager
     from security.auth import SYSTEM
     def ok(progress):
-        for i in range(1, 9):
-            progress(f"step {i}/8: unpacking component {i}")
+        steps = int(os.environ.get("CITY_JOB_STEPS", "8"))
+        for i in range(1, steps + 1):
+            progress(f"step {i}/{steps}: unpacking component {i}")
             time.sleep(1.0)
         return {"installed": True}
     def bad(progress):

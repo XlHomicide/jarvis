@@ -66,6 +66,15 @@ async def lifespan(app: FastAPI):
         capabilities.discover()
     except Exception:
         log.exception("capability discovery failed")
+    try:                                     # work that was live when JARVIS last stopped is marked interrupted; queued agent tasks continue
+        from core import agent_network as _an, remote as _remote, workflows as _wf
+        _wf.recover(); _remote.recover()
+        if not os.environ.get("JARVIS_OFFLINE_TESTS"):
+            _an.recover()
+        else:
+            _an.recover_marking_only()
+    except Exception:
+        log.exception("recovery of interrupted operations failed")
     if not os.environ.get("JARVIS_OFFLINE_TESTS"):
         from core.intelligence import providers as _providers
         _providers.warm()  # AI libraries + connections + model lists ready before the first question
@@ -1211,8 +1220,8 @@ def settings_put(body: PrefsIn, p: Principal = Auth):
                 raise HTTPException(400, f"{k} must be a number")
             if (k == "paper_starting_balance" and v <= 0) or (k == "paper_fee_pct" and not 0 <= v <= 10):
                 raise HTTPException(400, "paper_starting_balance must be positive; paper_fee_pct between 0 and 10")
-        if k == "landing_page" and v not in ("hub", "command"):
-            raise HTTPException(400, "landing_page must be hub or command")
+        if k == "landing_page" and v not in ("city", "hub", "command"):
+            raise HTTPException(400, "landing_page must be city, hub or command")
         if k == "discord_default_language" and v not in ("python", "javascript"):
             raise HTTPException(400, "discord_default_language must be python or javascript")
         if k == "ai_effort" and v not in ("low", "medium", "high"):
@@ -1316,6 +1325,8 @@ from backend.api.privacy_routes import router as privacy_router  # noqa: E402
 app.include_router(privacy_router)
 from backend.api.city_routes import router as city_router  # noqa: E402
 app.include_router(city_router)
+from backend.api.ops_routes import router as ops_router  # noqa: E402
+app.include_router(ops_router)
 from backend.api.provider_routes import router as provider_router  # noqa: E402
 app.include_router(provider_router)
 from backend.api.trading_routes import router as trading_router  # noqa: E402

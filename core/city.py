@@ -271,3 +271,80 @@ def agent_activity(key: str, limit: int = 40) -> dict:
             o["explanation"] = explain_dict(o["result"])
         o["result"] = (o["result"] or "")[:400]
     return {"agent": key, "paused": key in registry.paused_agents(), "runs": runs, "operations": ops}
+
+
+# ------------------------------------------------------------------ JARVIS City: one real status per application building
+_STATUS = {"active": "active", "idle": "idle", "installing": "processing", "updating": "processing", "error": "failed", "warning": "warning",
+           "paused": "paused", "missing": "idle", "disabled": "idle"}
+
+
+def app_status(fresh: bool = False) -> dict:
+    """Status of every application building in JARVIS City, derived from the same live snapshot as the Headquarters view.
+    Values: active, idle, processing, paused, warning, failed, disconnected. Applications with no runtime activity of their own
+    report "idle" – never invented activity."""
+    snap = snapshot(fresh)
+    B = {b["id"]: b for b in snap["buildings"]}
+    out: dict[str, dict] = {}
+
+    def norm(b: dict | None, **over) -> dict:
+        if not b:
+            return {"status": "idle", "task": None}
+        st = _STATUS.get(b["status"], "idle")
+        task = b.get("task") or ("not installed" if b["status"] == "missing" else "disabled" if b["status"] == "disabled" else None)
+        return {"status": st, "task": task, **over}
+
+    hq = B.get("hq")
+    out["headquarters"] = norm(hq)
+    busy = bool(hq and hq["status"] == "active")
+    out["hub"] = {"status": "active" if busy else "idle", "task": hq.get("task") if busy else None}
+    out["assistant"] = dict(out["hub"])
+    out["voice"] = norm(B.get("voice"))
+    agents = [b for b in snap["buildings"] if b["kind"] == "agent"]
+    act, pau, bad = [a for a in agents if a["status"] == "active"], [a for a in agents if a["status"] == "paused"], [a for a in agents if a["status"] == "warning"]
+    out["agents"] = ({"status": "warning", "task": f"{len(bad)} agent(s) had a failed call"} if bad else
+                     {"status": "active", "task": f"{len(act)} agent(s) working"} if act else
+                     {"status": "paused", "task": f"{len(pau)} agent(s) paused"} if pau and len(pau) == len(agents) else {"status": "idle", "task": None})
+    for k in ("terminal", "downloads", "trading", "discord", "network"):
+        out[k] = norm(B.get(k))
+    vpn = B.get("vpn")
+    nord = (vpn or {}).get("detail", {}).get("nordvpn")
+    out["vpn"] = ({"status": "failed", "task": vpn["detail"]["error"]} if vpn and vpn["status"] == "error" else
+                  {"status": "active", "task": "NordVPN connected"} if nord == "connected" else {"status": "disconnected", "task": "NordVPN not connected"})
+    try:
+        from core import tor_manager
+        t = tor_manager.status()
+        out["tor"] = ({"status": "active", "task": "Tor connected"} if t.get("connected") else {"status": "processing", "task": "Tor bootstrapping"} if t.get("running")
+                      else {"status": "disconnected", "task": "Tor not running" if t.get("installed", True) else "Tor not installed"})
+    except Exception as exc:
+        out["tor"] = {"status": "failed", "task": f"{type(exc).__name__}: {str(exc)[:80]}"}
+    mods = [b for b in snap["buildings"] if b["kind"] == "module"]
+    proc = [m for m in mods if m["status"] in ("installing", "updating")]
+    err = [m for m in mods if m["status"] == "error"]
+    out["modules"] = ({"status": "processing", "task": proc[0].get("task")} if proc else {"status": "warning", "task": f"{len(err)} module(s) with a problem"} if err else {"status": "idle", "task": None})
+    out["sideapps"] = norm(B.get("module:arise-rtm"))
+    backend, storage = B.get("backend"), B.get("storage")
+    out["system"] = ({"status": "warning", "task": f"disk {storage['detail']['used_percent']}% full"} if storage and storage["status"] == "warning" else {"status": "active", "task": None})
+    out["updates"] = {"status": "idle", "task": None}
+    # --- Operations / Agent Network / Intelligence / Remote / Automation: straight from their own tables and worker state
+    from core import agent_network, workflows
+    from core.orchestration.registry import registry
+    n_run = len(registry.running()) + len(agent_network._running_role) + len(workflows._running)
+    pend = db.one("SELECT COUNT(*) AS n FROM approvals WHERE status='pending'")["n"] + db.one("SELECT COUNT(*) AS n FROM agent_tasks WHERE status='queued'")["n"]
+    out["operations"] = ({"status": "active", "task": f"{n_run} running"} if n_run else {"status": "warning", "task": f"{pend} waiting"} if pend else {"status": "idle", "task": None})
+    working = [r for r in agent_network._running_role]
+    bad = db.one("SELECT COUNT(*) AS n FROM agent_tasks WHERE status IN ('failed','interrupted') AND finished_at>?", (time.time() - 600,))["n"]
+    out["agentnet"] = ({"status": "active", "task": f"{len(working)} agent(s) working"} if working else {"status": "warning", "task": f"{bad} recent failure(s)"} if bad else {"status": "idle", "task": None})
+    open_items = db.one("SELECT COUNT(*) AS n FROM project_items WHERE status='open'")["n"]
+    out["intel"] = {"status": "idle", "task": f"{open_items} open project item(s)" if open_items else None}
+    out["automation"] = ({"status": "active", "task": f"{len(workflows._running)} workflow(s) running"} if workflows._running else {"status": "idle", "task": None})
+    try:
+        from core import remote
+        t = remote.tailnet()
+        busy = db.one("SELECT COUNT(*) AS n FROM remote_commands WHERE finished_at IS NULL")["n"]
+        out["remote"] = ({"status": "disconnected", "task": "Tailscale not installed"} if not t.get("installed") else {"status": "disconnected", "task": f"Tailscale {t.get('state') or 'stopped'}"} if not t.get("running")
+                          else {"status": "warning", "task": "Funnel is ON – public exposure"} if t.get("public_exposure") else {"status": "active", "task": f"{busy} remote command(s)"} if busy else {"status": "idle", "task": f"{sum(1 for d in t['devices'] if d['online'])} device(s) online"})
+    except Exception as exc:
+        out["remote"] = {"status": "failed", "task": f"{type(exc).__name__}: {str(exc)[:80]}"}
+    for aid, b in out.items():
+        b["task"] = (b.get("task") or None) and str(b["task"])[:120]
+    return {"ts": snap["ts"], "apps": out, "summary": snap.get("summary", {})}

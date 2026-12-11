@@ -270,6 +270,55 @@ MIGRATIONS: list[str] = [
         verified INTEGER DEFAULT 0, requested_by TEXT, created_at REAL NOT NULL
     );
     """,
+    """
+    CREATE TABLE agent_tasks (
+        id INTEGER PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'task', title TEXT NOT NULL, instruction TEXT NOT NULL, role TEXT NOT NULL,
+        status TEXT NOT NULL, depends_on TEXT, parent_id INTEGER, project_id INTEGER, result TEXT, error TEXT, actions TEXT, model TEXT,
+        created_by TEXT, created_via TEXT, dedupe_key TEXT, depth INTEGER NOT NULL DEFAULT 0,
+        created_at REAL NOT NULL, started_at REAL, finished_at REAL
+    );
+    CREATE INDEX idx_agent_tasks_status ON agent_tasks(status);
+    CREATE TABLE agent_messages (
+        id INTEGER PRIMARY KEY, task_id INTEGER, from_role TEXT NOT NULL, to_role TEXT NOT NULL, content TEXT NOT NULL,
+        delivered INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL
+    );
+    CREATE TABLE op_logs (
+        id INTEGER PRIMARY KEY, kind TEXT NOT NULL, ref INTEGER NOT NULL, level TEXT NOT NULL DEFAULT 'info', message TEXT NOT NULL, ts REAL NOT NULL
+    );
+    CREATE INDEX idx_op_logs_ref ON op_logs(kind, ref, id);
+    """,
+    """
+    CREATE TABLE projects (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, description TEXT, status TEXT NOT NULL DEFAULT 'active', context TEXT,
+        created_at REAL NOT NULL, updated_at REAL NOT NULL
+    );
+    CREATE TABLE decisions (
+        id INTEGER PRIMARY KEY, project_id INTEGER, decision TEXT NOT NULL, rationale TEXT, source TEXT, created_at REAL NOT NULL
+    );
+    CREATE TABLE project_items (
+        id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
+        created_at REAL NOT NULL, updated_at REAL NOT NULL
+    );
+    ALTER TABLE memories ADD COLUMN project_id INTEGER;
+    """,
+    """
+    CREATE TABLE workflows (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, description TEXT, graph TEXT NOT NULL, trig TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+        created_via TEXT NOT NULL DEFAULT 'desktop', state TEXT, last_run REAL, last_status TEXT, run_count INTEGER NOT NULL DEFAULT 0,
+        created_at REAL NOT NULL, updated_at REAL NOT NULL
+    );
+    CREATE TABLE workflow_runs (
+        id INTEGER PRIMARY KEY, workflow_id INTEGER NOT NULL, status TEXT NOT NULL, reason TEXT, trace TEXT, error TEXT, ctx TEXT,
+        cancel INTEGER NOT NULL DEFAULT 0, paused INTEGER NOT NULL DEFAULT 0, current_node TEXT, started_at REAL NOT NULL, finished_at REAL
+    );
+    CREATE INDEX idx_workflow_runs_wf ON workflow_runs(workflow_id, id);
+    """,
+    """
+    CREATE TABLE remote_commands (
+        id INTEGER PRIMARY KEY, device TEXT, kind TEXT NOT NULL, command TEXT NOT NULL, status TEXT NOT NULL, result TEXT, error TEXT,
+        approval_id INTEGER, created_by TEXT, created_via TEXT, created_at REAL NOT NULL, started_at REAL, finished_at REAL
+    );
+    """,
 ]
 
 

@@ -45,7 +45,7 @@ DEFAULTS: dict[str, Any] = {
     "terminal_default_cwd": "~",    # working directory for new terminal sessions
     "paper_starting_balance": 100000.0,   # virtual balance used the next time the paper account is reset
     "paper_fee_pct": 0.0,           # simulated fee on paper trades, percent of order value
-    "landing_page": "hub",          # hub (circular navigation) | command (assistant screen)
+    "landing_page": "city",         # city (JARVIS City, the main dashboard) | hub (Command Hub) | command (assistant screen)
     "vpn_favourites": [],
     "discord_default_language": "python",
     "discord_default_prefix": "!",

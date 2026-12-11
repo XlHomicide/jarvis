@@ -9,7 +9,7 @@ const mk = async (w, h, init = () => {}) => { const ctx = await browser.newConte
   const page = await ctx.newPage(); const errs = []; page.on("pageerror", (e) => errs.push(e.message)); page.on("console", (m) => m.type() === "error" && !/Failed to load resource/.test(m.text()) && errs.push(m.text().slice(0, 160))); return { ctx, page, errs }; };
 const tc = (page, fn, ...a) => page.evaluate(([fn, a]) => document.querySelector(".tc-canvas").tcApi[fn](...a), [fn, a]);
 const colours = async (page) => { const url = await tc(page, "capture"); return page.evaluate(async (u) => { const im = new Image(); im.src = u; await im.decode(); const c = document.createElement("canvas"); c.width = 160; c.height = 90; const x = c.getContext("2d"); x.drawImage(im, 0, 0, 160, 90); const d = x.getImageData(0, 0, 160, 90).data, s = new Set(); for (let i = 0; i < d.length; i += 4) s.add(`${d[i] >> 4},${d[i + 1] >> 4},${d[i + 2] >> 4}`); return s.size; }, url); };
-const clickB = async (page, id) => { await page.getByRole("button", { name: "Overview", exact: true }).click(); await page.waitForTimeout(1700); const p = await tc(page, "screenPos", id); if (!p) throw new Error(`no visible clickable spot for ${id}`); await page.mouse.click(p.x, p.y); await page.waitForTimeout(900); };
+const clickB = async (page, id) => { await page.getByRole("button", { name: "Overview", exact: true }).click(); await page.waitForTimeout(400); await page.waitForFunction(() => !document.querySelector(".tc-canvas").tcApi.stats().tweening, null, { timeout: 20000 }); await page.waitForTimeout(300); const p = await tc(page, "screenPos", id); if (!p) throw new Error(`no visible clickable spot for ${id}`); await page.mouse.click(p.x, p.y); await page.waitForTimeout(900); };
 const open = async (page) => { await page.goto(BASE + "/#/trading"); await page.waitForSelector(".tc-canvas", { timeout: 60000 }); await page.waitForFunction(() => document.querySelector(".tc-canvas")?.tcApi?.running(), null, { timeout: 60000 }); await page.waitForTimeout(2500); };
 
 process.on("uncaughtException", (e) => { console.log(R.join("\n")); console.log("CRASH: " + e.message.split("\n")[0]); process.exit(2); });
@@ -23,7 +23,7 @@ log("nine buildings exist", ids.length === 9, ids.join(","));
 log("scene is actually drawn (many distinct colours)", (await colours(page)) > 20, `${await colours(page)} colours`);
 const st = await tc(page, "stats"); log("renderer reports real draw calls and geometry", st.calls > 10 && st.triangles > 1000, `${st.calls} calls, ${st.triangles} triangles`);
 log("API snapshot reports stocks unavailable and crypto live (fixture)", snap.classes.stocks.every((q) => q.price == null) && snap.classes.crypto.every((q) => q.price != null));
-log("the data note button surfaces the unavailable section", /data note/.test(await page.locator(".tc-hud").innerText()));
+log("the data note button surfaces the unavailable section", /data note/i.test(await page.locator(".tc-hud").innerText()));
 await page.screenshot({ path: "tradingcity-desktop.png" });
 
 for (const id of ["crypto", "stocks", "portfolio", "analysis", "ai", "news", "risk", "forex", "commodities"]) {
@@ -67,10 +67,10 @@ const fs = await page.evaluate(() => !!document.fullscreenElement); log("full sc
 if (fs) await page.evaluate(() => document.exitFullscreen());
 // low power
 const lowBtn = page.locator(".tc-bar button", { hasText: /Low power/ });
-if (/off/.test(await lowBtn.innerText())) { await lowBtn.click(); await page.waitForTimeout(1500); }   // the fps governor may already have switched it on on this slow machine
-const lo = await tc(page, "stats"); log("low-power mode label and renderer agree and traffic is reduced", /on/.test(await lowBtn.innerText()) && lo.low && lo.traffic <= 20 && lo.pixelRatio <= 1, `traffic ${lo.traffic}, pixelRatio ${lo.pixelRatio}`);
+if (/off/i.test(await lowBtn.innerText())) { await lowBtn.click(); await page.waitForTimeout(1500); }   // the fps governor may already have switched it on on this slow machine
+const lo = await tc(page, "stats"); log("low-power mode label and renderer agree and traffic is reduced", /on/i.test(await lowBtn.innerText()) && lo.low && lo.traffic <= 20 && lo.pixelRatio <= 1, `traffic ${lo.traffic}, pixelRatio ${lo.pixelRatio}`);
 await lowBtn.click(); await page.waitForTimeout(1500);
-const hi = await tc(page, "stats"); log("switching low power off restores full quality (and the governor then stays out of the way)", /off/.test(await lowBtn.innerText()) && !hi.low && hi.traffic === 70, `traffic ${hi.traffic}`);
+const hi = await tc(page, "stats"); log("switching low power off restores full quality (and the governor then stays out of the way)", /off/i.test(await lowBtn.innerText()) && !hi.low && hi.traffic === 70, `traffic ${hi.traffic}`);
 // leaving the page pauses rendering (the router keeps visited views mounted); returning resumes it
 await page.goto(BASE + "/#/dashboard"); await page.waitForTimeout(1500);
 log("leaving the Trading page stops the render loop", (await tc(page, "running")) === false);
@@ -85,7 +85,7 @@ await ctx.close();
 // ---- no WebGL -> list fallback -------------------------------------------------------------------------------------
 ({ ctx, page, errs } = await mk(1280, 800, () => { const o = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (t, ...a) { return /webgl/.test(t) ? null : o.call(this, t, ...a); }; }));
 await page.goto(BASE + "/#/trading"); await page.waitForSelector(".tc-card", { timeout: 60000 }); await page.waitForTimeout(1500);
-log("without WebGL the building list is shown with a visible notice", (await page.locator(".tc-card").count()) === 9 && /3D unavailable/.test(await page.locator(".tc-hud").innerText()));
+log("without WebGL the building list is shown with a visible notice", (await page.locator(".tc-card").count()) === 9 && /3D unavailable/i.test(await page.locator(".tc-hud").innerText()));
 await page.locator(".tc-card").nth(1).click(); await page.waitForTimeout(800);
 log("list fallback opens the same dashboards", !(await page.locator(".tc-panel").isHidden()) && /Crypto/i.test(await page.locator(".tc-panel").innerText()));
 log("no page errors in fallback", errs.length === 0, errs.slice(0, 2).join(" | "));

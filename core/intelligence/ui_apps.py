@@ -38,24 +38,30 @@ class App:
     nav: bool = True                 # listed in the navigation drawer (False = reachable by voice/text only)
     hub: int | None = None           # position on the circular hub (clockwise from the top); None = not on the hub
     hub_label: str = ""              # short label on the hub (defaults to the name)
+    district: str = ""               # JARVIS City district the building stands in (see DISTRICTS)
     words: tuple[str, ...] = field(default=(), compare=False)
 
 
 APPS: list[App] = [
     App("hub", "hub", "Command Hub", "◎", ("hub", "command hub", "circular menu", "radial menu", "main menu", "navigation hub"),
         "Circular navigation around the JARVIS core: every application one tap away.", "JARVIS"),
-    App("voice", "speech", "Voice", "♪", ("voice", "voice settings", "speech", "text to speech", "tts", "microphone"),
+    App("voice", "speech", "Voice Centre", "♪", ("voice centre", "voice", "voice settings", "speech", "text to speech", "tts", "microphone"),
         "Voice engine status, voice selection, speed, volume and a live speech test.", "JARVIS"),
     App("terminal", "terminal", "Kali Terminal", "›_", ("terminal", "kali terminal", "shell", "console", "command line", "bash"),
         "Real terminal sessions on this Kali machine (desktop only).", "Applications", True),
-    App("vpn", "vpn", "VPN Manager", "⛨", ("vpn", "vpn manager", "wireguard", "openvpn", "my vpn", "connect vpn"),
+    App("vpn", "vpn", "VPN Centre", "⛨", ("vpn centre", "vpn manager", "vpn", "vpn manager", "wireguard", "openvpn", "my vpn", "connect vpn"),
         "Connect, disconnect and verify your VPN through NetworkManager.", "Applications"),
-    App("trading", "trading", "Trading Centre", "↗", ("trading", "trading centre", "trading center", "paper trading", "broker", "portfolio"),
+    App("trading", "trading", "NEXUS EXCHANGE – Trading Centre", "↗", ("nexus exchange", "nexus", "trading centre", "trading", "trading centre", "trading center", "paper trading", "broker", "portfolio"),
         "Paper trading with virtual money, and real broker accounts kept strictly separate.", "Applications"),
-    App("discord", "discord", "Discord Bot Creator", "✎", ("discord", "discord bot", "discord bot creator", "bot creator", "make a bot"),
+    App("discord", "discord", "Discord Bot Factory", "✎", ("discord bot factory", "bot factory", "discord bot creator", "discord", "discord bot", "discord bot creator", "bot creator", "make a bot"),
         "Generate, edit, run and export Discord bots in Python or JavaScript.", "Applications"),
-    App("city", "city", "JARVIS City", "⌂", ("jarvis city", "city", "the city", "agent city", "system city", "living city"),
-        "An interactive city of your real agents, modules and services – every building shows live state.", "Applications"),
+    App("city", "city", "JARVIS City", "⌂", ("jarvis city", "city", "the city", "main dashboard", "main city", "home city"),
+        "The main dashboard: a 3D city where every building is one JARVIS application. Click a building to enter it.", "JARVIS"),
+    App("headquarters", "headquarters", "JARVIS Headquarters", "⌂", ("jarvis headquarters", "headquarters", "hq", "agent city", "system city",
+        "living city", "system overview", "overview of jarvis"),
+        "System overview: health, active agents, running modules, current tasks, recent activity – every building shows real live state.", "JARVIS"),
+    App("tor", "tor", "Tor Centre", "◍", ("tor", "tor centre", "tor center", "tor network", "onion", "tor proxy", "tor status"),
+        "Tor: installation check, start/stop, bootstrap progress, circuit and exit information, configuration and diagnostics.", "Applications"),
     App("assistant", "command", "AI Assistant", "◎", ("assistant", "main assistant", "command centre", "command center",
         "home", "main screen", "home screen", "jarvis"), "The main JARVIS assistant screen.", "JARVIS"),
     App("dashboard", "dashboard", "Dashboard", "◉", ("dashboard", "overview"), "Status overview.", "JARVIS"),
@@ -79,12 +85,12 @@ APPS: list[App] = [
         "workflows"), "When-this-then-that rules: schedules, thresholds, new files → JARVIS actions.", "Applications"),
     App("database", "database", "Database Manager", "⛁", ("database manager", "databases", "database", "my databases", "sqlite",
         "db manager"), "Browse and query SQLite databases; approved, backed-up changes.", "Applications"),
-    App("network", "network", "Network Command Centre", "⇄", ("network command centre", "network command center", "network centre",
+    App("network", "network", "Network Operations Centre", "⇄", ("network operations centre", "network operations center", "network command centre", "network command center", "network centre",
         "network center", "network", "my network", "network monitor", "wifi", "wi-fi", "tailscale", "network devices",
         "connections", "open ports"), "Interfaces, Wi-Fi, connections, open ports, LAN devices, Tailscale and diagnostics.", "Applications"),
     App("files", "files", "File Commander", "▤", ("file commander", "files", "file manager", "my files", "file browser"),
         "Two-panel file manager: previews, archives, search, properties, organise, undo.", "Applications"),
-    App("downloads", "downloads", "Downloads", "⇩", ("downloads", "download manager", "my downloads", "downloads panel"),
+    App("downloads", "downloads", "Downloads Centre", "⇩", ("downloads centre", "downloads", "download manager", "my downloads", "downloads panel"),
         "Download files with live progress: speed, ETA, pause/resume, cancel, retry, checksum verification.", "Applications"),
     App("ai-models", "settings", "AI Model Manager", "✧", ("ai model manager", "ai models", "my ai models", "models",
         "model manager", "ai settings", "ai providers"), "AI providers, models, Auto routing, usage, cost and budget.", "Applications"),
@@ -98,9 +104,9 @@ APPS: list[App] = [
         "Optional modules: install, configure, health.", "Applications"),
     App("sideapps", "sideapps", "PS4 Tools", "▥", ("side applications", "side apps", "ps4 tools", "bo2 injector",
         "arise", "arise rtm", "black ops injector", "rtm", "rtm tool", "my rtm", "enkish rtm", "gta rtm"), "Your own PS4 tools – the Black Ops 2 Injector and the ENKISH GTA RTM application – launched and supervised by JARVIS.", "Applications"),
-    App("evolution", "evolution", "Evolution Centre", "⧉", ("evolution", "evolution centre", "evolution center",
+    App("evolution", "evolution", "Self-Development Centre", "⧉", ("self-development centre", "self development centre", "evolution", "evolution centre", "evolution center",
         "self development", "upgrades"), "Self-development tasks, extensions and history.", "Applications"),
-    App("agents", "agents", "Agents", "⬡", ("agents", "ai agents", "agent list"), "JARVIS's specialist agents and tools.", "Applications"),
+    App("agents", "agents", "Agent Headquarters", "⬡", ("agent headquarters", "agents", "ai agents", "agent list"), "JARVIS's specialist agents and tools.", "Applications"),
     App("cyber", "cyber", "Cybersecurity", "⚔", ("cybersecurity", "cyber", "security testing", "hexstrike", "cyber centre",
         "cyber center", "pentest", "penetration testing", "security assessment", "vulnerability scan", "vulnerability scanner"),
         "Authorized security testing: HexStrike service, tools, target scope, assessments, findings and reports.", "Applications"),
@@ -127,6 +133,14 @@ APPS: list[App] = [
         "data intelligence", "csv analysis", "analyse csv", "text analysis", "pdf extract", "research report",
         "knowledge"),
         "Organise research into projects with sourced findings and reports, plus CSV/text/PDF data-intelligence tools.", "Applications"),
+    App("operations", "operations", "Operations Centre", "◫", ("operations centre", "operations center", "operations", "live operations", "running tasks", "task manager of jarvis", "execution history"),
+        "Live tasks, active processes, pending, completed and failed operations, history and logs – with stop/pause/resume where the system supports it.", "Applications"),
+    App("agentnet", "agentnet", "AI Agent Network", "⬢", ("agent network", "ai agent network", "specialist agents", "delegate task", "delegate to agents", "agent tasks"),
+        "Main, Coding, Research, Cybersecurity, System Administration and Automation agents working through one shared task system.", "Applications"),
+    App("intel", "intel", "Intelligence & Memory", "◈", ("intelligence and memory", "intelligence centre", "intelligence center", "project memory", "my projects", "project decisions", "unfinished work"),
+        "Project-aware persistent memory: projects, decisions, previous instructions, unfinished work and context retrieval.", "Applications"),
+    App("remote", "remote", "Remote Command Centre", "⇆", ("remote command centre", "remote command center", "remote commands", "remote control", "laptop status", "tailnet devices"),
+        "Your laptop from your other devices over Tailscale: device status, live metrics, application status and remote commands.", "Applications"),
     App("tasks", "tasks", "Tasks & Notes", "☑", ("tasks", "notes", "to do", "todo", "to-do list"), "Your tasks and notes.", "Personal"),
     App("calendar", "calendar", "Calendar", "▦", ("calendar", "my calendar", "schedule"), "Your calendar.", "Personal"),
     App("briefing", "briefing", "Briefing", "☀", ("briefing", "daily briefing", "morning briefing"), "Daily briefing.", "Personal"),
@@ -135,21 +149,36 @@ APPS: list[App] = [
         "Prices, watchlist and headlines.", "Personal"),
     App("calls", "calls", "Calls", "☏", ("calls", "phone calls", "call log"), "Phone calls.", "Personal"),
     App("notifications", "notifications", "Notifications", "◔", ("notifications", "alerts"), "Notifications.", "JARVIS"),
-    App("updates", "updates", "Updates", "⟳", ("updates", "update centre", "update center"), "JARVIS updates and rollback.", "JARVIS"),
+    App("updates", "updates", "Self-Upgrade Centre", "⟳", ("self-upgrade centre", "self upgrade centre", "updates", "update centre", "update center"), "JARVIS updates and rollback.", "JARVIS"),
     App("settings", "settings", "Settings", "⚙", ("settings", "preferences", "configuration"), "Settings.", "JARVIS"),
 ]
+# ---- JARVIS City districts: id -> (display name, [app ids]). The 3D city and the voice layer read this; nothing else defines it.
+DISTRICTS: dict[str, tuple[str, list[str]]] = {
+    "central": ("Central District", ["headquarters", "assistant", "hub", "voice", "agents", "operations", "agentnet", "intel", "dashboard", "approvals", "notifications", "chat", "settings"]),
+    "development": ("Development District", ["evolution", "updates", "modules", "downloads", "terminal", "system", "devstudio", "aidev", "files", "database",
+                                             "automation", "diagnostics", "perfmon", "registry"]),
+    "network": ("Network District", ["vpn", "tor", "network", "remote", "mobile"]),
+    "security": ("Security & Intelligence District", ["security", "cyber", "osint", "forensics", "threat", "github", "research"]),
+    "entertainment": ("Entertainment District", ["media", "sideapps"]),
+    "business": ("Business District", ["trading", "discord", "market"]),
+    "personal": ("Personal District", ["tasks", "calendar", "briefing", "memory", "calls"]),
+}
+_DISTRICT_OF = {aid: d for d, (_, ids) in DISTRICTS.items() for aid in ids}
+
 # ---- the ONE navigation configuration --------------------------------------------------------------------------------
 # HUB: circular main dashboard, clockwise from the top: id -> (hub label). Order here IS the order on screen.
-HUB_ORDER = [("dashboard", "Dashboard"), ("assistant", "AI Assistant"), ("voice", "Voice"), ("terminal", "Kali Terminal"),
-             ("city", "JARVIS City"), ("agents", "Agents"), ("modules", "Modules"), ("downloads", "Downloads"),
-             ("vpn", "VPN Manager"), ("trading", "Trading Centre"), ("discord", "Discord Bot Creator"),
+HUB_ORDER = [("dashboard", "Dashboard"), ("assistant", "AI Assistant"), ("voice", "Voice Centre"), ("terminal", "Kali Terminal"),
+             ("city", "JARVIS City"), ("agents", "Agent HQ"), ("modules", "Modules"), ("downloads", "Downloads"),
+             ("vpn", "VPN Centre"), ("trading", "NEXUS Exchange"), ("discord", "Discord Bot Factory"),
              ("sideapps", "PS4 Tools"), ("settings", "Settings"), ("system", "System Monitor")]
 # reachable by voice/text but not shown as a second menu entry (same page as another item)
 NAV_HIDDEN = {"ai-models"}
 _hub = {aid: (i, label) for i, (aid, label) in enumerate(HUB_ORDER)}
 APPS[:] = [_replace(a, nav=a.id not in NAV_HIDDEN, hub=_hub[a.id][0] if a.id in _hub else None,
-                                              hub_label=_hub[a.id][1] if a.id in _hub else "") for a in APPS]
+                                              hub_label=_hub[a.id][1] if a.id in _hub else "", district=_DISTRICT_OF.get(a.id, "")) for a in APPS]
 BY_ID = {a.id: a for a in APPS}
+# every page that is a building must belong to exactly one district ("city" itself is the dashboard, "ai-models" is an alias of Settings)
+NOT_BUILDINGS = {"city", "ai-models"}
 
 # Applications from the side-application brief that are not built yet: named honestly instead of opening a mock-up.
 PLANNED: dict[str, str] = {}
@@ -226,9 +255,11 @@ def parse(text: str) -> dict | None:
 def navigate(action: dict, client: str) -> str:
     """Send the navigation to the requesting device kind and return what JARVIS says."""
     kind = "desktop" if client == "desktop" else "remote"
-    if action["action"] == "sidebar":
-        bus.publish("ui.command", {"client": kind, "action": "sidebar", "visible": action["visible"]})
-        return "Navigation open." if action["visible"] else "Navigation hidden."
+    if action["action"] == "sidebar":      # there is no sidebar any more: navigation IS the city
+        if action["visible"]:
+            bus.publish("ui.command", {"client": kind, "action": "open", "app": "city", "route": BY_ID["city"].route})
+            return "Opening JARVIS City – every application is a building."
+        return "There is no sidebar any more; JARVIS City is the navigation."
     if action["action"] == "close":
         cur = current(kind)
         bus.publish("ui.command", {"client": kind, "action": "open", "app": "assistant", "route": BY_ID["assistant"].route})
@@ -277,5 +308,6 @@ def listing(client: str) -> list[dict]:
     """The navigation configuration as served to the web app (drawer + circular hub). One entry per page."""
     kind = "desktop" if client == "desktop" else "remote"
     return [{"id": a.id, "route": a.route, "name": a.name, "icon": a.icon, "group": a.group, "description": a.description,
-             "nav": a.nav, "hub": a.hub, "hub_label": a.hub_label or a.name, "desktop_only": a.desktop_only}
+             "nav": a.nav, "hub": a.hub, "hub_label": a.hub_label or a.name, "desktop_only": a.desktop_only,
+             "district": a.district, "district_name": DISTRICTS[a.district][0] if a.district in DISTRICTS else "", "building": a.id not in NOT_BUILDINGS}
             for a in APPS if not (a.desktop_only and kind != "desktop")]

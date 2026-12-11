@@ -11,7 +11,7 @@ const api$ = (page, fn, ...a) => page.evaluate(([fn, a]) => document.querySelect
 
 // ---- desktop ---------------------------------------------------------------------------------------------------
 let { ctx, page, errs } = await mk(1440, 900);
-await page.goto(BASE + "/#/city"); await page.waitForSelector(".city-canvas"); await page.waitForTimeout(2500);
+await page.goto(BASE + "/#/headquarters"); await page.waitForSelector(".city-canvas"); await page.waitForTimeout(2500);
 const snap = await api("/api/city");
 const ids = await api$(page, "ids");
 log("city renders one building per real component", ids.length === snap.buildings.length, `${ids.length} buildings`);
@@ -24,7 +24,7 @@ await page.screenshot({ path: "city-desktop.png" });
 
 // click a building -> panel
 const p1 = await pos(page, "agent:system"); await page.mouse.click(p1.x, p1.y); await page.waitForTimeout(500);
-log("clicking a building selects it and opens its details", (await api$(page, "selected")) === "agent:system" && (await page.locator(".city-panel").innerText()).includes("System"), (await page.locator(".city-panel h3").first().innerText()));
+log("clicking a building selects it and opens its details", (await api$(page, "selected")) === "agent:system" && (await page.locator(".city-panel").innerText()).toLowerCase().includes("system"), (await page.locator(".city-panel h3").first().innerText()));
 log("agent panel shows purpose, stats, Pause + Diagnostics + Logs", (await page.locator(".city-panel").innerText()).match(/Calls \(24 h\)/) && await page.getByRole("button", { name: /Pause agent/ }).isVisible() && await page.getByRole("button", { name: "Diagnostics" }).isVisible());
 
 // real agent activity: a real 6 s command through the AI tool path
@@ -46,7 +46,7 @@ log("resuming restores the agent", back.ok === true);
 // diagnostics for an agent with a real failure
 await api("/api/tools/execute", { method: "POST", body: JSON.stringify({ tool: "terminal_run", args: { command: "ls /definitely/not/here" } }) });
 await page.getByRole("button", { name: "Diagnostics" }).click(); await page.waitForTimeout(800);
-log("diagnostics show the failure with a likely cause", /Likely cause|No failures/.test(await page.locator(".city-panel").innerText()));
+log("diagnostics show the failure with a likely cause", /Likely cause|No failures/i.test(await page.locator(".city-panel").innerText()));
 
 // camera: wheel zoom + drag pan
 const z0 = (await api$(page, "camera")).tz; await page.mouse.move(700, 450); await page.mouse.wheel(0, -400); await page.waitForTimeout(500);
@@ -92,14 +92,14 @@ log("no page errors (desktop)", errs.length === 0, errs.join(" | ")); await ctx.
 
 // ---- reduced motion -------------------------------------------------------------------------------------------
 ({ ctx, page, errs } = await mk(1280, 800, { reducedMotion: "reduce" }));
-await page.goto(BASE + "/#/city"); await page.waitForSelector(".city-canvas"); await page.waitForTimeout(2500);
+await page.goto(BASE + "/#/headquarters"); await page.waitForSelector(".city-canvas"); await page.waitForTimeout(2500);
 const q0 = await page.evaluate(() => window.__raf); await page.waitForTimeout(2000); const q1 = await page.evaluate(() => window.__raf);
 log("reduced motion: no continuous animation loop", q1 - q0 < 12, `${q1 - q0} frames in 2 s`);
 await ctx.close();
 
 // ---- mobile ---------------------------------------------------------------------------------------------------
 ({ ctx, page, errs } = await mk(390, 844, { hasTouch: true, isMobile: true }));
-await page.goto(BASE + "/#/city"); await page.waitForSelector(".city-canvas"); await page.waitForTimeout(3000);
+await page.goto(BASE + "/#/headquarters"); await page.waitForSelector(".city-canvas"); await page.waitForTimeout(3000);
 const m = await page.evaluate(() => ({ docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1, canvasW: document.querySelector(".city-canvas").clientWidth, vw: innerWidth }));
 log("mobile: city fits the screen, no horizontal overflow", !m.docOverflow && m.canvasW <= m.vw, JSON.stringify(m));
 const cdp = await ctx.newCDPSession(page); const cam0 = await api$(page, "camera");
@@ -114,8 +114,9 @@ log("mobile: two-finger pinch zooms", (await api$(page, "camera")).tz > cam1.tz,
 const hq = await pos(page, "hq"); await page.touchscreen.tap(hq.x, hq.y); await page.waitForTimeout(600);
 await page.getByRole("button", { name: "◎ HQ" }).click(); await page.waitForTimeout(900); const hq2 = await pos(page, "hq"); await page.touchscreen.tap(hq2.x, hq2.y); await page.waitForTimeout(600);
 log("mobile: tapping a building opens its details", (await api$(page, "selected")) === "hq");
-await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 200, y: 130 }] });
-for (let i = 1; i <= 12; i++) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 200, y: 130 - i * 8 }] });
+const swipeY = await page.evaluate(() => Math.max(60, document.querySelector(".city-canvas").getBoundingClientRect().top - 14));
+await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 200, y: swipeY }] });
+for (let i = 1; i <= 12; i++) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 200, y: swipeY - i * 8 }] });
 await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }); await page.waitForTimeout(500);
 log("mobile: page scrolls past the city with a swipe outside the map", await page.evaluate(() => document.getElementById("main").scrollTop) > 0);
 await page.screenshot({ path: "city-mobile.png" });

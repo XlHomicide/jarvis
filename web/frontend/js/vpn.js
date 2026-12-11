@@ -3,7 +3,7 @@
 import { get, isDesktop, post } from "./api.js";
 import { h, modal, pill, toast } from "./ui.js";
 import { lifecycle, poller } from "./lifecycle.js";
-import { nordPanel, torPanel } from "./privacy.js";
+import { nordPanel } from "./privacy.js";
 import { nmPanel } from "./vpnnm.js";
 
 const set = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
@@ -11,6 +11,7 @@ const LABEL = { nordvpn: "NordVPN", tor: "Tor", other_vpn: "Other VPN", disconne
 
 export async function vpn(root) {
   let tab = sessionStorage.getItem("jarvis_vpn_tab") || "nordvpn", ov = null, current = null;
+  if (tab === "tor") tab = "nordvpn";           // Tor has its own page now
   const banner = h("div"), tabs = h("div", { class: "tabs" }), body = h("div");
 
   async function refreshOverview() {
@@ -36,10 +37,9 @@ export async function vpn(root) {
   async function mount(which) {
     tab = which; sessionStorage.setItem("jarvis_vpn_tab", which);
     current?.destroy?.(); current = null;
-    set(tabs, [["nordvpn", "NordVPN"], ["tor", "Tor"], ["other", "Other VPN profiles"]].map(([k, l]) => h("button", { class: `tab ${tab === k ? "active" : ""}`, onclick: () => mount(k) }, l)));
+    set(tabs, [["nordvpn", "NordVPN"], ["other", "Other VPN profiles"]].map(([k, l]) => h("button", { class: `tab ${tab === k ? "active" : ""}`, onclick: () => mount(k) }, l)));
     const box = h("div"); set(body, box);
     if (which === "nordvpn") current = await nordPanel(box, refreshOverview);
-    else if (which === "tor") current = await torPanel(box, refreshOverview);
     else { const lc = await nmPanel(box); current = { destroy: () => lc?.() }; }
   }
 

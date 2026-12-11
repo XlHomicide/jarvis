@@ -60,8 +60,8 @@ def test_navigation_goes_only_to_the_requesting_device(monkeypatch):
     monkeypatch.setattr(ui_apps.bus, "publish", lambda ev, data: sent.append((ev, data)))
     assert ui_apps.handle("open file commander", "remote") == "Opening File Commander."
     assert sent[-1] == ("ui.command", {"client": "remote", "action": "open", "app": "files", "route": "files"})
-    assert ui_apps.handle("open the sidebar", "desktop") == "Navigation open."
-    assert sent[-1] == ("ui.command", {"client": "desktop", "action": "sidebar", "visible": True})
+    assert ui_apps.handle("open the sidebar", "desktop") == "Opening JARVIS City – every application is a building."   # there is no sidebar: it opens the city
+    assert sent[-1] == ("ui.command", {"client": "desktop", "action": "open", "app": "city", "route": "city"})
     n = len(sent)
     monkeypatch.setitem(ui_apps.PLANNED, "holodeck", "Holodeck")
     assert "isn't built yet" in ui_apps.handle("open the holodeck", "desktop") and len(sent) == n    # nothing fake opened

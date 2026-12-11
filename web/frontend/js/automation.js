@@ -3,6 +3,7 @@
 // automatically. Saving goes through the automation_* tools so remote devices get the same checks as chat.
 import { get, post } from "./api.js";
 import { ago, card, empty, h, modal, pill, toast } from "./ui.js";
+import { workflowStudio } from "./workflows.js";
 
 const set = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
 const btn = (label, onclick, cls = "") => h("button", { class: `btn ${cls}`, onclick }, label);
@@ -24,11 +25,9 @@ async function tool(name, args) {
   return r;
 }
 
-export async function automation(root) {
+async function rules(root) {
   const list = h("div"), side = h("div");
-  root.append(h("div", { class: "view-head" }, h("div", {}, h("h1", {}, "Automation Studio"),
-      h("div", { class: "sub" }, "When this happens, JARVIS does that – every step follows your approval rules")),
-      h("div", { class: "row" }, btn("+ New automation", () => editor(null), "primary"))),
+  root.append(h("div", { class: "row", style: { marginBottom: "8px" } }, h("span", { class: "muted" }, "When this happens, JARVIS does that – every step follows your approval rules"), h("span", { style: { marginLeft: "auto" } }), btn("+ New automation", () => editor(null), "primary")),
     h("div", { class: "au" }, list, side));
   let tools = [];
   get("/api/automations/tools").then((t) => { tools = t; }).catch(() => {});
@@ -144,4 +143,20 @@ export async function automation(root) {
   }
 
   await load();
+}
+
+// Automation Studio = visual Workflows (connected steps, conditions, schedules, live runs) + the original simple trigger→steps rules.
+export async function automation(root) {
+  let tab = sessionStorage.getItem("jarvis_auto_tab") || "workflows", cleanup = null;
+  const tabs = h("div", { class: "tabs" }), box = h("div");
+  async function mount() {
+    cleanup?.(); cleanup = null; set(box);
+    sessionStorage.setItem("jarvis_auto_tab", tab);
+    set(tabs, [["workflows", "Workflows (visual)"], ["rules", "Simple rules"]].map(([k, l]) => h("button", { class: `tab ${tab === k ? "active" : ""}`, onclick: () => { tab = k; mount(); } }, l)));
+    const r = await (tab === "workflows" ? workflowStudio(box) : rules(box));
+    cleanup = typeof r === "function" ? r : null;
+  }
+  root.append(h("div", { class: "view-head" }, h("div", {}, h("h1", {}, "Automation Studio"), h("div", { class: "sub" }, "Build workflows of connected steps with conditions and schedules, or keep using simple “when this, do that” rules. Dangerous steps always wait for your approval."))), tabs, box);
+  await mount();
+  return () => cleanup?.();
 }

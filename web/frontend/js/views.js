@@ -32,7 +32,13 @@ import { research } from "./research.js";
 import { perfmon } from "./perfmon.js";
 import { downloads } from "./downloads.js";
 import { hub } from "./hub.js";
-import { city } from "./city.js";
+import { city as headquarters } from "./city.js";
+import { jarvisCity as city } from "./jarvis3d.js";
+import { tor } from "./tor.js";
+import { operations } from "./operations.js";
+import { agentnet } from "./agentnet.js";
+import { intel } from "./intel.js";
+import { remote } from "./remote.js";
 import { vpn } from "./vpn.js";
 import { trading } from "./trading.js";
 import { discord } from "./discord.js";
@@ -67,13 +73,13 @@ async function dashboard(root) {
   const series = { cpu: hist.map((r) => r.cpu), mem: hist.map((r) => r.mem) };
   let lastNet = null;
   const paint = (m) => {
-    vals.set(cpu, `${m.cpu.toFixed(0)}`, h("small", {}, `% · load ${m.load[0]}`));
-    vals.set(mem, `${m.mem.percent.toFixed(0)}`, h("small", {}, `% · ${bytes(m.mem.available)} free`));
-    vals.set(disk, `${m.disk.percent.toFixed(0)}`, h("small", {}, `% · ${bytes(m.disk.free)} free`));
+    set(vals.cpu, `${m.cpu.toFixed(0)}`, h("small", {}, `% · load ${m.load[0]}`));
+    set(vals.mem, `${m.mem.percent.toFixed(0)}`, h("small", {}, `% · ${bytes(m.mem.available)} free`));
+    set(vals.disk, `${m.disk.percent.toFixed(0)}`, h("small", {}, `% · ${bytes(m.disk.free)} free`));
     if (lastNet) { const dt = Math.max(1, m.ts - lastNet.ts);
-      vals.set(net, bytes((m.net.recv - lastNet.recv) / dt), h("small", {}, `/s ↓  ${bytes((m.net.sent - lastNet.sent) / dt)}/s ↑`)); }
+      set(vals.net, bytes((m.net.recv - lastNet.recv) / dt), h("small", {}, `/s ↓  ${bytes((m.net.sent - lastNet.sent) / dt)}/s ↑`)); }
     lastNet = { ...m.net, ts: m.ts };
-    bars.set(cpu, bar(m.cpu)); bars.set(mem, bar(m.mem.percent)); bars.set(disk, bar(m.disk.percent));
+    set(bars.cpu, bar(m.cpu)); set(bars.mem, bar(m.mem.percent)); set(bars.disk, bar(m.disk.percent));
     series.cpu.push(m.cpu); series.mem.push(m.mem.percent);
     series.cpu = series.cpu.slice(-240); series.mem = series.mem.slice(-240);
     sparkline(cpuC, series.cpu); sparkline(memC, series.mem, 100, "#2fe39b");
@@ -723,7 +729,7 @@ async function autonomyCard(desktop) {
       + "without asking, from now on."), box));
 }
 
-export const views = { hub, city, vpn, trading, discord, terminal, speech, dashboard, chat, approvals, tasks, calendar, briefing, files, downloads, system, network, devstudio, security, database, automation, media, mobile, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution, modules, command, sideapps, cyber, osint, github, registry, forensics, threat, aidev, research, perfmon };
+export const views = { hub, city, headquarters, tor, operations, agentnet, intel, remote, vpn, trading, discord, terminal, speech, dashboard, chat, approvals, tasks, calendar, briefing, files, downloads, system, network, devstudio, security, database, automation, media, mobile, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution, modules, command, sideapps, cyber, osint, github, registry, forensics, threat, aidev, research, perfmon };
 
 // Command Centre preferences: terminal, VPN, trading, Discord, RTM and appearance. Each field is saved to the real
 // preference store and is read by the feature it belongs to.
@@ -731,7 +737,7 @@ function ccPrefsCard(p) {
   const inp = (key, label, type = "text", extra = {}) => { const el = h("input", { class: "input", type, value: p[key] ?? "", ...extra }); el.dataset.key = key; el.dataset.type = type; return h("label", { class: "field" }, label, el); };
   const sel = (key, label, opts) => { const el = h("select", { class: "input" }, opts.map(([v, l]) => h("option", { value: v, selected: v === p[key] }, l))); el.dataset.key = key; el.dataset.type = "text"; return h("label", { class: "field" }, label, el); };
   const body = h("div", { class: "grid g2" },
-    h("div", { class: "col" }, h("b", {}, "Appearance & navigation"), sel("landing_page", "Start screen", [["hub", "Circular hub"], ["command", "Assistant (Command Centre)"]])),
+    h("div", { class: "col" }, h("b", {}, "Appearance & navigation"), sel("landing_page", "Start screen", [["city", "JARVIS City (main dashboard)"], ["hub", "Command Hub"], ["command", "Assistant (Command Centre)"]])),
     h("div", { class: "col" }, h("b", {}, "Terminal"), inp("terminal_default_cwd", "Default working directory for new terminals")),
     h("div", { class: "col" }, h("b", {}, "Downloads"), inp("downloads_dir", "Download location")),
     h("div", { class: "col" }, h("b", {}, "Trading (paper account)"), inp("paper_starting_balance", "Virtual starting balance (applied on the next reset)", "number", { min: "1", step: "any" }), inp("paper_fee_pct", "Simulated fee per paper trade (%)", "number", { min: "0", max: "10", step: "any" })),

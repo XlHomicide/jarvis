@@ -3,7 +3,7 @@ const TOKEN = process.env.TOKEN, BASE = process.env.BASE || "http://127.0.0.1:87
 const R = []; const log = (n, ok, d) => R.push(`${ok ? "PASS" : "FAIL"}  ${n}${d ? "  – " + d : ""}`);
 const api = async (p, o = {}) => (await fetch(BASE + p, { headers: H, ...o })).json();
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || "/usr/bin/chromium", args: ["--no-sandbox"] });
-const mk = async (w, h, extra = {}) => { const ctx = await browser.newContext({ viewport: { width: w, height: h }, ...extra }); await ctx.addInitScript((t) => { window.jarvisDesktop = { token: t, notify() {}, onCommand() {} }; window.__raf = 0; const o = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f) => { window.__raf++; return o(f); }; }, TOKEN);
+const mk = async (w, h, extra = {}) => { const ctx = await browser.newContext({ viewport: { width: w, height: h }, ...extra }); await ctx.addInitScript(() => sessionStorage.setItem("jarvis_trade_tab", "paper")); await ctx.addInitScript((t) => { window.jarvisDesktop = { token: t, notify() {}, onCommand() {} }; window.__raf = 0; const o = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f) => { window.__raf++; return o(f); }; }, TOKEN);
   const page = await ctx.newPage(); const errs = []; page.on("pageerror", (e) => errs.push(e.message)); return { ctx, page, errs }; };
 let { ctx, page, errs } = await mk(1440, 900);
 await page.goto(BASE + "/#/trading"); await page.waitForSelector(".tf"); await page.waitForTimeout(4000);

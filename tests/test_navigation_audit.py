@@ -9,8 +9,8 @@ def test_audit_is_clean():
 
 def test_hub_has_exactly_the_requested_items_in_order():
     ordered = [a.hub_label for a in sorted((a for a in ui_apps.APPS if a.hub is not None), key=lambda a: a.hub)]
-    assert ordered == ["Dashboard", "AI Assistant", "Voice", "Kali Terminal", "JARVIS City", "Agents", "Modules", "Downloads",
-                       "VPN Manager", "Trading Centre", "Discord Bot Creator", "PS4 Tools", "Settings", "System Monitor"]
+    assert ordered == ["Dashboard", "AI Assistant", "Voice Centre", "Kali Terminal", "JARVIS City", "Agent HQ", "Modules", "Downloads",
+                       "VPN Centre", "NEXUS Exchange", "Discord Bot Factory", "PS4 Tools", "Settings", "System Monitor"]
 
 
 def test_served_config_is_single_source_and_has_no_second_settings_entry():

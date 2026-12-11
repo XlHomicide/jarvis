@@ -9,23 +9,15 @@ import * as perf from "./perf.js";
 // Bounded: this machine has no swap, so unlimited mounted tabs is not an option; the least-recently
 // visited is evicted (its cleanup actually called) once the cap is passed. See docs/… performance notes.
 const MAX_MOUNTED_VIEWS = 8;
-const PRELOAD_ROUTES = ["hub", "command", "dashboard"];
+const PRELOAD_ROUTES = ["command", "hub"];
 
 
-const state = { landing: "hub", me: null, counts: { approvals: 0, notifications: 0 }, connected: false, current: null, apps: null,
+const state = { landing: "city", me: null, counts: { approvals: 0, notifications: 0 }, connected: false, current: null, apps: null,
   views: new Map(), viewOrder: [] };               // route key -> { root, cleanup }; viewOrder is the LRU list
 const MY_KIND = isDesktop ? "desktop" : "remote";
 
-// ------------------------------------------------------------------ on-demand navigation (no permanent sidebar)
-function navEl() { return document.getElementById("nav"); }
-function setNav(open) {
-  const nav = navEl(); if (!nav) return;
-  nav.classList.toggle("open", open); nav.setAttribute("aria-hidden", open ? "false" : "true");
-  document.getElementById("navScrim")?.classList.toggle("show", open);
-  if (open) nav.querySelector("a.active, a[data-view]")?.focus({ preventScroll: true });
-}
-function toggleNav() { setNav(!navEl()?.classList.contains("open")); }
-function goApp(route) { setNav(false); if (location.hash !== `#/${route}`) location.hash = `#/${route}`; else route && window.dispatchEvent(new HashChangeEvent("hashchange")); }
+// ------------------------------------------------------------------ navigation: JARVIS City is the only navigation (no sidebar, no drawer)
+function goApp(route) { if (location.hash !== `#/${route}`) location.hash = `#/${route}`; else route && window.dispatchEvent(new HashChangeEvent("hashchange")); }
 const app = document.getElementById("app");
 
 // Keyboard/viewport-aware sizing: --vvh is the *visible* viewport height (shrinks when the on-screen keyboard opens or
@@ -74,18 +66,8 @@ async function authScreen() {
 // ------------------------------------------------------------------ shell
 function shell() {
   app.style.display = "";
-  const nav = h("nav", { class: "nav", id: "nav" },
-    h("div", { class: "brand" }, h("div", { class: "reactor small", id: "navReactor" }, h("div", { class: "ring r1" }), h("div", { class: "ring r2" }), h("div", { class: "ring r3" }), h("div", { class: "core" })),
-      h("div", {}, h("b", {}, "JARVIS"), h("small", {}, isDesktop ? "Desktop · Kali" : "Remote access"))),
-    h("div", { id: "navList", class: "nav-list" }),
-    h("div", { class: "spacer" }),
-    h("div", { class: "conn" }, h("span", { class: "dot", id: "connDot" }), h("span", { id: "connText" }, "Connecting…")),
-    !isDesktop ? h("a", { href: "#", onclick: async (e) => { e.preventDefault(); await post("/api/auth/logout").catch(() => {}); clearToken(); authScreen(); } },
-      h("span", { class: "ico" }, "⏻"), "Sign out") : null);
-  nav.setAttribute("aria-hidden", "true");
   const bar = h("div", { class: "mobile-bar topbar" },
-    h("button", { class: "btn icon", id: "navToggle", title: "Navigation (or say \u201copen the sidebar\u201d)", "aria-label": "Show navigation", onclick: toggleNav }, "☰"),
-    h("b", {}, "JARVIS"), h("span", { class: "app-title", id: "appTitle" }),
+    h("a", { class: "brand-link", href: "#/city", title: "JARVIS City", "aria-label": "JARVIS City" }, h("b", {}, "JARVIS")), h("span", { class: "app-title", id: "appTitle" }),
     h("div", { class: "right" },
       h("button", { class: "btn sm serious-pill", id: "seriousPill", title: "Serious Mode – click for settings (or say \u201cSerious Mode\u201d / \u201cNormal Mode\u201d)",
         onclick: () => { goApp("settings"); setTimeout(() => document.getElementById("seriousCard")?.scrollIntoView({ behavior: "smooth" }), 600); } }, "Normal mode"),
@@ -93,14 +75,13 @@ function shell() {
       h("a", { href: "#/settings", class: "btn sm", id: "execPill", title: "Execution mode – click to change what JARVIS may run without asking" }, h("span", {}, "⚙"), h("span", { class: "lbl" }, " Manual approval")),
       h("button", { class: "btn sm danger", id: "emergencyStop", title: "Stop every background job, download and spoken reply right now",
         onclick: emergencyStop }, h("span", {}, "■"), h("span", { class: "lbl" }, " STOP")),
-      h("span", { class: "dot", id: "mConn" })));
-  const scrim = h("div", { class: "nav-scrim", id: "navScrim", onclick: () => setNav(false) });
+      !isDesktop ? h("button", { class: "btn sm", title: "Sign out", onclick: async () => { await post("/api/auth/logout").catch(() => {}); clearToken(); authScreen(); } }, "⏻") : null,
+      h("span", { class: "dot", id: "mConn", title: "Core connection" })));
   const main = h("main", { id: "main" });
   const backbar = h("div", { class: "backbar", id: "backbar", hidden: true },
-    h("a", { class: "btn primary sm back-btn", href: "#/hub", id: "backToDashboard", "aria-label": "Back to dashboard" }, h("span", { class: "arrow" }, "←"), " BACK TO DASHBOARD"),
+    h("a", { class: "btn primary sm back-btn", href: "#/city", id: "backToDashboard", "aria-label": "Return to JARVIS City" }, h("span", { class: "arrow" }, "←"), " RETURN TO JARVIS CITY"),
     h("span", { class: "backbar-title", id: "backbarTitle" }));
-  app.replaceChildren(nav, scrim, h("div", { class: "stage" }, bar, backbar, main));
-  nav.addEventListener("click", (e) => { if (e.target.closest("a[data-view]")) setNav(false); });
+  app.replaceChildren(h("div", { class: "stage" }, bar, backbar, main));
   loadApps();
   refreshSerious();
 }
@@ -144,23 +125,16 @@ async function refreshSerious(st) {
   if (st.mission) b.title = `Build mission #${st.mission.id} (${st.mission.title}) is ${st.mission.status} – it runs in the Serious configuration`;
 }
 
-// The navigation lists the applications from the shared registry (GET /api/ui/apps), grouped; the built-in list is the fallback.
+// The application registry (GET /api/ui/apps) gives page names for titles; the buildings of JARVIS City are drawn from the same list.
 async function loadApps() {
   let apps = null;
   try { apps = await get("/api/ui/apps"); localStorage.setItem("jarvis_apps", JSON.stringify(apps)); }
   catch { try { apps = JSON.parse(localStorage.getItem("jarvis_apps") || "null"); } catch { apps = null; } }
   if (!apps) return;
   state.apps = apps;
-  const list = document.getElementById("navList"); if (!list) return;
-  const groups = {};
-  apps.filter((a) => a.nav).forEach((a) => (groups[a.group] ||= []).push(a));
-  list.replaceChildren(...Object.entries(groups).flatMap(([g, items]) => [h("div", { class: "nav-group" }, g),
-    ...items.map((a) => h("a", { href: `#/${a.route}`, "data-view": a.route, title: a.description },
-      h("span", { class: "ico" }, a.icon), a.name, h("span", { class: "badge", id: `badge-${a.route}`, hidden: true })))]));
   refreshCounts();
-  const key = state.current; document.querySelectorAll(".nav a[data-view]").forEach((x) => x.classList.toggle("active", x.dataset.view === key));
-  const t = document.getElementById("appTitle"); const nm = pageName(key);
-  if (t && key !== "hub" && nm) t.textContent = nm;
+  const t = document.getElementById("appTitle"); const nm = pageName(state.current);
+  if (t && state.current !== "city" && nm) t.textContent = nm;
   bus.emit("apps.loaded", apps);
 }
 const pageName = (route) => (state.apps || []).find((a) => a.route === route && a.nav)?.name || (state.apps || []).find((a) => a.route === route)?.name || "";
@@ -214,11 +188,10 @@ function mountHidden(key) {
 
 function route() {
   const key = (location.hash.replace(/^#\//, "") || state.landing).split("?")[0];
-  document.querySelectorAll(".nav a[data-view]").forEach((a) => a.classList.toggle("active", a.dataset.view === key));
   const appName = pageName(key);
-  const t = document.getElementById("appTitle"); if (t) t.textContent = key === "hub" ? "" : appName;
-  const back = document.getElementById("backbar"); if (back) back.hidden = key === "hub";
-  document.body.classList.toggle("has-backbar", key !== "hub");
+  const t = document.getElementById("appTitle"); if (t) t.textContent = key === "city" ? "" : appName;
+  const back = document.getElementById("backbar"); if (back) back.hidden = key === "city";
+  document.body.classList.toggle("has-backbar", key !== "city");
   const bt = document.getElementById("backbarTitle"); if (bt) bt.textContent = appName;
   if (hasToken() || isDesktop) post("/api/ui/state", { route: key }).catch(() => {});
   const main = document.getElementById("main");
@@ -236,8 +209,8 @@ function route() {
   }
   const view = views[key];
   if (!view) {                                       // a link to a page that does not exist: say so, go home – never show another page
-    toast({ title: "Page not found", body: `There is no page “${key}”. Returning to the dashboard.`, level: "warning" }, 6000);
-    location.replace("#/hub"); return;
+    toast({ title: "Page not found", body: `There is no page “${key}”. Returning to JARVIS City.`, level: "warning" }, 6000);
+    location.replace("#/city"); return;
   }
   const root = h("div", { class: "view" });
   main.append(root); main.scrollTop = 0;
@@ -266,7 +239,7 @@ async function start() {
   if (!hasToken() && !isDesktop) return authScreen();
   try { state.me = await get("/api/me"); }
   catch (e) { if (e.status === 401) return authScreen(); toast({ title: "JARVIS core unreachable", body: e.message, level: "error" }, 15000); setTimeout(start, 3000); return; }
-  try { const lp = (await get("/api/settings")).preferences.landing_page; if (lp === "hub" || lp === "command") state.landing = lp; } catch { /* default start screen */ }
+  try { const lp = (await get("/api/settings")).preferences.landing_page; if (lp === "city" || lp === "hub" || lp === "command") state.landing = lp; } catch { /* default start screen */ }
   shell(); connect(); route(); refreshCounts(); bootDone();
   setTimeout(preloadCommonTabs, 1500);   // after the real screen is already up and interactive
 }
@@ -299,15 +272,13 @@ bus.on("voice.state", (s) => {
   r.classList.toggle("listening", s === "listening"); r.classList.toggle("speaking", s === "speaking"); r.classList.toggle("thinking", s === "thinking");
 });
 window.addEventListener("hashchange", () => hasToken() || isDesktop ? route() : null);
-// Voice / text navigation ("open File Commander", "hide sidebar", "close this application") – only on the device that asked.
+// Voice / text navigation ("open File Commander", "open File Commander", "close this application") – only on the device that asked.
 bus.on("ui.command", (c) => {
   if (!c || c.client !== MY_KIND) return;
-  if (c.action === "sidebar") setNav(!!c.visible);
-  else if (c.action === "open" && c.route) goApp(c.route);
+  if (c.action === "open" && c.route) goApp(c.route);
 });
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && navEl()?.classList.contains("open")) { setNav(false); e.stopPropagation(); }
-  else if ((e.ctrlKey || e.metaKey) && e.key === "\\") { e.preventDefault(); toggleNav(); }
+  if ((e.ctrlKey || e.metaKey) && e.key === "\\") { e.preventDefault(); goApp("city"); }      // Ctrl+\ = back to JARVIS City
 });
 window.jarvisDesktop?.onCommand?.((cmd) => {               // tray / global shortcut from Electron
   if (cmd === "voice") { location.hash = "#/chat"; setTimeout(() => bus.emit("voice.toggle"), 200); }
