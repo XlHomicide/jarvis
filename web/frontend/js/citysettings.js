@@ -12,7 +12,7 @@ export function settingsPanel(cfg, onChange, { generate, aiStatus } = {}) {
   const range = (get, set, min, max, step, fmt, key) => { const out = h("b", { class: "mono" }, fmt(get())); const i = h("input", { type: "range", min, max, step, value: get() }); i.oninput = () => { set(+i.value); out.textContent = fmt(+i.value); saveSettings(cfg); onChange(key); }; return h("span", { class: "cs-ctl" }, i, out); };
   const check = (get, set, key) => { const i = h("input", { type: "checkbox", checked: !!get() }); i.onchange = () => { set(i.checked); saveSettings(cfg); onChange(key); }; return i; };
   const sel = (get, set, opts, key) => { const s = h("select", { class: "input" }, opts.map(([v, l]) => h("option", { value: v, selected: v === get() }, l))); s.onchange = () => { set(s.value); saveSettings(cfg); onChange(key); }; return s; };
-  const fxs = [["pedestrians", "People (NPCs)"], ["vehicles", "Vehicles"], ["lights", "Traffic lights"], ["screens", "Animated building screens"], ["ads", "Holographic advertisements"], ["feed", "City event notifications"]];
+  const fxs = [["skyline", "Megacity skyline & highways"], ["atmosphere", "Haze, clouds, particles & beams"], ["aircraft", "Distant aircraft"], ["rain", "Rain (always; the rainy preset has it on)"], ["pedestrians", "People (NPCs)"], ["vehicles", "Vehicles"], ["lights", "Traffic lights"], ["screens", "Animated building screens"], ["ads", "Holographic advertisements"], ["feed", "City event notifications"]];
   const snds = [["footsteps", "Footsteps"], ["voices", "Distant conversations"], ["office", "Office ambience"], ["vehicles", "Vehicle sounds"], ["ambience", "City atmosphere"]];
   const aiBtn = h("button", { class: "btn sm", onclick: async (e) => { e.target.disabled = true; try { e.target.textContent = await generate?.(); } catch (er) { e.target.textContent = `Failed: ${er.message.slice(0, 60)}`; } setTimeout(() => { e.target.disabled = false; e.target.textContent = "Generate more dialogue with AI"; }, 6000); } }, "Generate more dialogue with AI");
   return h("div", { class: "jc-settings" }, h("h4", {}, "City settings"),
@@ -23,6 +23,7 @@ export function settingsPanel(cfg, onChange, { generate, aiStatus } = {}) {
     row("Max bubbles at once", range(() => cfg.maxBubbles, (v) => (cfg.maxBubbles = v), 1, 12, 1, (v) => String(v), "maxBubbles")),
     row("Vehicle traffic", range(() => cfg.traffic, (v) => (cfg.traffic = v), 0, 100, 5, (v) => `${v}%`, "traffic")),
     row("Animation quality", sel(() => cfg.quality, (v) => (cfg.quality = v), [["auto", "Auto (adapts to this laptop)"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]], "quality")),
+    row("Environment", sel(() => cfg.env, (v) => (cfg.env = v), [["night", "Futuristic night"], ["neon", "Neon midnight"], ["blue", "Atmospheric blue"], ["rain", "Rainy cyberpunk"], ["evening", "Clear futuristic evening"]], "env"), "switches live, the city keeps running"),
     row("Day / night cycle", check(() => cfg.dayNight, (v) => (cfg.dayNight = v), "dayNight")),
     row("Day length", range(() => cfg.dayLength, (v) => (cfg.dayLength = v), 2, 30, 1, (v) => `${v} min`, "dayLength"), "real minutes per city day"),
     row("Time of day", range(() => Math.round(cfg.hour), (v) => (cfg.hour = v), 0, 23, 1, (v) => `${String(v).padStart(2, "0")}:00`, "hour"), "used when the cycle is off"),

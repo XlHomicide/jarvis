@@ -17,7 +17,7 @@ const cfg = (await api("/api/ui/apps")).filter((a) => a.building);
 let { ctx, page, errs } = await mk(1440, 900);
 await openCity(page);
 log("the app opens directly into JARVIS City (3D canvas, no hash needed)", await page.locator(".jc-canvas").isVisible() && await page.locator("#backbar").isHidden());
-log("no sidebar / drawer / ☰ anywhere", (await page.locator("nav, .nav, #navToggle, .nav-scrim").count()) === 0);
+log("no sidebar / drawer / ☰ anywhere", (await page.locator("nav:not(.mnav), .nav, #navToggle, .nav-scrim").count()) === 0);
 const ids = await jc(page, "ids");
 log("one building per application in the navigation config", ids.length === cfg.length && cfg.every((a) => ids.includes(a.id)), `${ids.length}/${cfg.length}`);
 const need = ["headquarters", "assistant", "hub", "voice", "agents", "evolution", "updates", "modules", "downloads", "terminal", "system", "vpn", "tor", "network", "sideapps", "trading", "discord"];
@@ -62,7 +62,9 @@ for (const a of cfg) { try {
   if (!p) { const cs = await jc(page, "camState"); await jc(page, "setCamera", { p: [-cs.p[0], cs.p[1], -cs.p[2]], t: cs.t }); await page.waitForTimeout(600); p = await jc(page, "screenPos", a.id); if (p) viaDistrict.push(a.id + "(orbited)"); }
   if (!p) { fails.push(`${a.id}: no clickable spot`); continue; }
   await page.waitForFunction(() => !document.querySelector(".jc-canvas").jcApi.stats().tweening);
-  const before = await jc(page, "camState"); await page.mouse.click(p.x, p.y); await page.waitForFunction((r) => location.hash === `#/${r}`, a.route, { timeout: 15000 }).catch(() => {}); await page.waitForFunction(() => (document.querySelector(".view:not([hidden])")?.innerText || "").length > 15, null, { timeout: 9000 }).catch(() => {}); await page.waitForTimeout(400);
+  const before = await jc(page, "camState"); let tries = 0;
+  for (;;) { await page.mouse.click(p.x, p.y); const ok = await page.waitForFunction((r) => location.hash === `#/${r}`, a.route, { timeout: tries ? 9000 : 15000 }).then(() => true).catch(() => false); if (ok || ++tries >= 4) break;
+    await page.evaluate(() => { const l = document.querySelector(".jc-canvas").jcApi.life; l.select(null); l.fastForward(6); }); await page.waitForTimeout(1500); const q = await jc(page, "screenPos", a.id); if (q) p = q; }       // a person standing in front of the door gets the click instead – wait for them to move await page.waitForFunction(() => (document.querySelector(".view:not([hidden])")?.innerText || "").length > 15, null, { timeout: 30000 }).catch(() => {}); await page.waitForTimeout(400);
   const s = await page.evaluate((r) => ({ hash: location.hash, back: !document.getElementById("backbar").hidden && /RETURN TO JARVIS CITY/.test(document.getElementById("backbar").innerText), body: (document.querySelector(".view:not([hidden])")?.innerText || "").length, err: /^Error/.test(document.querySelector(".view:not([hidden])")?.innerText || ""), same: window.__marker }), a.route);
   if (s.hash !== `#/${a.route}` || !s.back || s.body < 15 || s.err || s.same !== "same-document") { fails.push(`${a.id}: ${JSON.stringify(s)}`); await page.goto(BASE + "/#/city"); await page.waitForTimeout(2000); }
   else { await page.locator("#backToDashboard").click(); await page.waitForTimeout(900); const after = await jc(page, "camState");

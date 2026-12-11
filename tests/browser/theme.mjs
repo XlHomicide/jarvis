@@ -18,7 +18,7 @@ const sig = new Set();
 for (const r of routes) {
   await page.goto(BASE + "/#/" + r); await page.waitForTimeout(r === "terminal" || r === "city" || r === "trading" ? 3500 : 1400);
   const m = await page.evaluate(() => {
-    const v = document.querySelector(".view:not([hidden])") || document, g = (el, p) => getComputedStyle(el)[p], out = { body: [], card: 0, cardBad: 0, btn: 0, btnBad: 0, input: 0, inputBad: 0, table: 0, tableBad: 0, h1: null, topbar: null, nav: document.querySelectorAll("nav, .nav, #navToggle").length };
+    const v = document.querySelector(".view:not([hidden])") || document, g = (el, p) => getComputedStyle(el)[p], out = { body: [], card: 0, cardBad: 0, btn: 0, btnBad: 0, input: 0, inputBad: 0, table: 0, tableBad: 0, h1: null, topbar: null, nav: document.querySelectorAll("nav:not(.mnav), .nav, #navToggle").length };
     out.body = [g(document.body, "fontFamily").split(",")[0], g(document.body, "backgroundColor")];
     v.querySelectorAll(".card").forEach((c) => { if (c.offsetParent === null) return; out.card++; if (g(c, "borderTopLeftRadius") !== "10px" || !/blur/.test(g(c, "backdropFilter")) || g(c, "borderTopColor") === "rgba(0, 0, 0, 0)") out.cardBad++; });
     v.querySelectorAll(".btn:not(.icon)").forEach((b) => { if (b.offsetParent === null || b.closest(".cc-chat-head")) return;   // chat-head buttons show model identifiers, whose case must be preserved

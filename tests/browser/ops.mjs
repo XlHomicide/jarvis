@@ -144,7 +144,7 @@ log("the new destinations are buildings in JARVIS City (one navigation config)",
 const st = (await api("/api/city/status?fresh=true")).apps;
 log("their building statuses come from real state", ["operations", "agentnet", "intel", "remote", "automation"].every((k) => st[k] && st[k].status), JSON.stringify(["operations", "agentnet", "intel", "remote"].map((k) => st[k].status)));
 for (const id of ["operations", "agentnet", "intel", "remote"]) { await page.locator(`.jc-details summary`).click().catch(() => {}); await page.locator(`.jc-card[data-building="${id}"]`).evaluate((e) => e.click()); await page.waitForTimeout(1500);
-  log(`${id}: opens its own workspace with RETURN TO JARVIS CITY and no sidebar`, /RETURN TO JARVIS CITY/.test(await txt("#backbar")) && (await page.locator("nav, .nav, #navToggle").count()) === 0);
+  log(`${id}: opens its own workspace with RETURN TO JARVIS CITY and no sidebar`, /RETURN TO JARVIS CITY/.test(await txt("#backbar")) && (await page.locator("nav:not(.mnav), .nav, #navToggle").count()) === 0);
   await page.locator("#backToDashboard").click(); await page.waitForSelector(".jc-stage"); await page.waitForTimeout(800); }
 log("no page errors", errs.length === 0, [...new Set(errs)].slice(0, 3).join(" | "));
 await browser.close(); console.log(R.join("\n")); process.exit(R.some((l) => l.startsWith("FAIL")) ? 1 : 0);

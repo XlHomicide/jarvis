@@ -13,7 +13,7 @@ for (const [label, w, h, mob] of [["desktop", 1440, 900, false], ["phone", 390, 
   const page = await ctx.newPage(); const errs = []; page.on("pageerror", (e) => errs.push(e.message));
   await page.goto(BASE + "/"); await page.waitForSelector(".jc-stage", { timeout: 60000 }); await page.waitForTimeout(2500);
   log(`${label}: the app opens directly into JARVIS City (no hash, no Back control)`, ["", "#/city"].includes(await page.evaluate(() => location.hash)) && await page.locator("#backbar").isHidden() && (await page.locator(".jc-canvas").count()) + (await page.locator(".jc-flat").count()) === 1);
-  log(`${label}: there is no sidebar, no navigation drawer and no ☰ button`, (await page.locator("nav, .nav, #navToggle, #navList, .nav-scrim").count()) === 0);
+  log(`${label}: there is no sidebar, no navigation drawer and no ☰ button`, (await page.locator("nav:not(.mnav), .nav, #navToggle, #navList, .nav-scrim").count()) === 0);
   await page.goto(BASE + "/#/hub"); await page.waitForSelector(".hub-node", { timeout: 15000 }); await page.waitForTimeout(1200);
   const nodes = await page.locator(".hub-node").count(); log(`${label}: 14 navigation icons around the central logo`, nodes === 14, `${nodes}`);
   const geo = await page.evaluate(() => { const vw = innerWidth, vh = innerHeight; const core = document.querySelector(".hub-core").getBoundingClientRect(); const cx = core.x + core.width / 2, cy = core.y + core.height / 2;

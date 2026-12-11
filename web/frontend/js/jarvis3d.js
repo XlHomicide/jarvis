@@ -7,6 +7,7 @@ import { h, pill, toast } from "./ui.js";
 import { lifecycle, poller } from "./lifecycle.js";
 import { CELL, DCOL, DORDER, RING, footprint, footprints, hash, layout } from "./citylayout.js";
 import { createCityLife } from "./citylife.js";
+import { createEnvironment } from "./cityenv.js";
 import { loadSettings, saveSettings, settingsPanel } from "./citysettings.js";
 import { createCityAudio } from "./cityaudio.js";
 import { post } from "./api.js";
@@ -60,13 +61,13 @@ export async function jarvisCity(root) {
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: !lowPower, powerPreference: "high-performance" });
     renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.35;
     const scene = new THREE.Scene(); scene.fog = new THREE.FogExp2(0x070216, 0.0013);
-    const camera = new THREE.PerspectiveCamera(46, 1, 1, 1200);
+    const camera = new THREE.PerspectiveCamera(46, 1, 1, 3200);
     const controls = new OrbitControls(camera, canvas);
     Object.assign(controls, { enableDamping: true, dampingFactor: 0.09, maxPolarAngle: 1.38, minDistance: 16, maxDistance: 430, screenSpacePanning: false, autoRotateSpeed: 0.25, panSpeed: 1.1, zoomSpeed: 0.9 });
     controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
     controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
     const disp = [], pickables = [], bmap = {}, anim = [], beacons = {}, track = (o) => { disp.push(o); return o; };
-    let life = null;      // City 2.0: people, traffic, bubbles (citylife.js); created once the buildings exist
+    let life = null, env = null;      // City 2.0: people, traffic, bubbles (citylife.js); created once the buildings exist
     const cache = new Map(); const memo = (k, f) => { if (!cache.has(k)) cache.set(k, track(f())); return cache.get(k); };
 
     // sky + ground
@@ -173,23 +174,23 @@ export async function jarvisCity(root) {
     // day / night: the simulation's clock drives sky, fog, lights and how brightly the windows glow (cyberpunk palette at every hour)
     function applyDaylight(f) {
       if (Math.abs(f - skyF) > 0.02) { skyF = f; const c = sk.getContext("2d"), gr = c.createLinearGradient(0, 0, 0, 256); gr.addColorStop(0, mix("#04010f", "#16226e", f)); gr.addColorStop(0.5, mix("#1a0a40", "#5a34a8", f)); gr.addColorStop(0.85, mix("#3a1670", "#7a4ad0", f)); gr.addColorStop(1, mix("#0d2562", "#2f86d6", f)); c.fillStyle = gr; c.fillRect(0, 0, 4, 256); skyTex.needsUpdate = true; }
-      scene.fog.color.set(mix("#050214", "#1c1858", f)); amb.intensity = 0.34 + 0.28 * f; hemi.intensity = 0.45 + 0.3 * f; lights.forEach((l) => { l.intensity = l.userData.base * (1.3 - 0.55 * f); });
+      env?.setLight(f); amb.intensity = 0.34 + 0.28 * f; hemi.intensity = 0.45 + 0.3 * f; lights.forEach((l) => { l.intensity = l.userData.base * (1.3 - 0.55 * f); });
       for (const [k, m] of cache) { if (k.startsWith("body")) m.emissiveIntensity = 0.75 + (1 - f) * 1.15; }
-      ground.material.emissiveIntensity = 0.3 + (1 - f) * 0.3; stars.material.opacity = 0.85 * (1 - f); stars.visible = !low || f < 0.3; renderer.toneMappingExposure = 1.15 + f * 0.08; kick();
+      ground.material.emissiveIntensity = 0.3 + (1 - f) * 0.3; stars.visible = false; renderer.toneMappingExposure = 1.15 + f * 0.08; kick();
     }
 
     // quality, size, loop
     let low = lowPower, W = 1, H_ = 1, raf = 0, running = false, last = 0, clock = 0, frames = [], tween = null, saved = null;
-    function applyQuality() { low = lowPower; renderer.setPixelRatio(low ? 1 : Math.min(devicePixelRatio || 1, 1.75)); buildSkyline(low ? 0 : 90); buildTraffic(0); life?.setLow(low); stars.visible = !low; lights.forEach((l, i) => { l.visible = !low || i === 0; }); resize(); }
+    function applyQuality() { low = lowPower; renderer.setPixelRatio(low ? 1 : Math.min(devicePixelRatio || 1, 1.75)); buildSkyline(0); buildTraffic(0); life?.setLow(low); env?.setLow(low); stars.visible = !low; lights.forEach((l, i) => { l.visible = !low || i === 0; }); resize(); }
     function resize() { const r = stage.getBoundingClientRect(); W = Math.max(200, r.width); H_ = Math.max(200, r.height); life?.resize(W, H_); renderer.setSize(W, H_, false); camera.aspect = W / H_; camera.updateProjectionMatrix(); kick(); }
     const ro = new ResizeObserver(resize); ro.observe(stage);
     const fly = (p, t, ms = 900, done) => { tween = { t0: performance.now(), ms: REDUCED ? 1 : ms, p0: camera.position.clone(), q0: controls.target.clone(), p1: p, q1: t, done }; kick(); };
     const camState = () => ({ p: camera.position.toArray(), t: controls.target.toArray() });
     const putCam = (s) => { camera.position.fromArray(s.p); controls.target.fromArray(s.t); controls.update(); kick(); };
-    const home = () => fly(new THREE.Vector3(0, 175, 235), new THREE.Vector3(0, 8, 20), 1000);
+    const home = () => fly(new THREE.Vector3(0, 118, 262), new THREE.Vector3(0, 30, 0), 1000);
     const flyDistrict = (id) => { const d = L.districts.find((x) => x.id === id); if (!d) return; if (id === "central") return fly(new THREE.Vector3(0, 150, 85), new THREE.Vector3(0, 6, 0)); const dir = new THREE.Vector3(d.x, 0, d.z).normalize(); fly(new THREE.Vector3(d.x, 0, d.z).add(dir.multiplyScalar(d.half * 1.25 + 28)).setY(d.half * 1.1 + 26), new THREE.Vector3(d.x, 8, d.z), 1000); };
     const flyBuilding = (id, done) => { const b = bmap[id]; if (!b) return done?.(); const p = new THREE.Vector3(b.position.x, 0, b.position.z), dir = p.lengthSq() > 1 ? p.clone().normalize() : new THREE.Vector3(0, 0, 1); fly(p.clone().add(dir.multiplyScalar(36)).setY(b.userData.top * 0.8 + 16), p.clone().setY(b.userData.top * 0.45), 750, done); };
-    putCam({ p: [0, 175, 235], t: [0, 8, 20] }); try { const s = JSON.parse(sessionStorage.getItem("jarvis_jc_cam") || "null"); if (s) putCam(s); } catch { /* keep default */ }
+    putCam({ p: [0, 118, 262], t: [0, 30, 0] }); try { const s = JSON.parse(sessionStorage.getItem("jarvis_jc_cam") || "null"); if (s) putCam(s); } catch { /* keep default */ }
     controls.addEventListener("change", kick); controls.addEventListener("start", () => { tween = null; controls.autoRotate = false; });
     controls.addEventListener("end", () => sessionStorage.setItem("jarvis_jc_cam", JSON.stringify(camState())));
     controls.addEventListener("change", () => { const t = controls.target, k = 230 / Math.max(230, Math.hypot(t.x, t.z)); if (k < 1) { t.x *= k; t.z *= k; } });
@@ -198,7 +199,7 @@ export async function jarvisCity(root) {
       raf = 0; if (!running || document.hidden) return; const rdt = Math.min(0.5, (ts - (last || ts)) / 1000), dt = Math.min(0.1, rdt);
       if (low && ts - last < 1000 / 30) { schedule(); return; } last = ts; clock += dt;
       if (tween) { const k = Math.min(1, (performance.now() - tween.t0) / tween.ms), e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2; camera.position.lerpVectors(tween.p0, tween.p1, e); controls.target.lerpVectors(tween.q0, tween.q1, e); if (k >= 1) { const f = tween.done; tween = null; f?.(); } }
-      if (!REDUCED) { life?.update(rdt); } else if (life && Math.floor(clock * 2) !== Math.floor((clock - dt) * 2) && Math.floor(clock) % 3 === 0) life.update(0.02);
+      env?.update(REDUCED ? 0 : rdt); if (!REDUCED) { life?.update(rdt); } else if (life && Math.floor(clock * 2) !== Math.floor((clock - dt) * 2) && Math.floor(clock) % 3 === 0) life.update(0.02);
       if (!REDUCED) { anim.forEach((f) => f(clock, dt)); Object.entries(beacons).forEach(([id, b]) => { const s = stOf(id).status; const p = s === "active" || s === "processing" || s === "warning" || s === "failed" ? 1 + Math.sin(clock * (s === "failed" ? 9 : 3.2) + hash(id)) * 0.28 : 1; b.scale.setScalar(p); }); }
       controls.update(); renderer.render(scene, camera);
       frames.push(dt * 1000); if (frames.length > 120) { const avg = frames.reduce((a, b) => a + b, 0) / frames.length; frames = []; if (!low && !userLow && avg > 50 && !REDUCED) { lowPower = true; localStorage.setItem("jarvis_jc_low", "1"); syncLow(); applyQuality(); toast({ title: "City switched to low-power mode", body: `Frames took ${avg.toFixed(0)} ms here. Toggle it with the Low power button.` }, 8000); } }
@@ -227,6 +228,7 @@ export async function jarvisCity(root) {
     function start() { if (running) return; running = true; last = 0; audio.resume(); kick(); }
     function stop() { running = false; cancelAnimationFrame(raf); raf = 0; audio.pause(); }
     function returned() { entering = null; banner.hidden = true; if (selected && bmap[selected]) bmap[selected].userData.halo.visible = false; selected = null; tween = null; if (saved) putCam(saved); }
+    env = createEnvironment({ THREE, scene, camera, controls, cfg: cityCfg, mobile: window.matchMedia("(max-width: 820px), (pointer: coarse)").matches });
     life = createCityLife({ THREE, scene, camera, controls, canvas, stage, L, apps, footprints: footprints(L), pos: L.pos, cfg: cityCfg, setLight: applyDaylight,
       hooks: { onClock: (hr, ph) => { clockPill.textContent = `${String(Math.floor(hr)).padStart(2, "0")}:${String(Math.floor((hr % 1) * 60)).padStart(2, "0")} · ${ph}`; }, onSelect: () => kick() } });
     applyQuality(); paintBoard(); stage.append(tip);
@@ -234,14 +236,15 @@ export async function jarvisCity(root) {
       ids: () => Object.keys(bmap), districts: () => L.districts.map((d) => d.id), selected: () => selected, running: () => running, entering: () => entering, status: (id) => stOf(id).status,
       beaconColor: (id) => beacons[id].material.emissive.getHex(), streams: () => streams.map((s) => s.id),
       camera: () => ({ x: camera.position.x, y: camera.position.y, z: camera.position.z, tx: controls.target.x, tz: controls.target.z, dist: camera.position.distanceTo(controls.target) }),
-      stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, low, pixelRatio: renderer.getPixelRatio(), traffic: life ? life.api.stats().cars : 0, tweening: !!tween }), life: life.api,
+      env: env.api, stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, low, pixelRatio: renderer.getPixelRatio(), traffic: life ? life.api.stats().cars : 0, tweening: !!tween }), life: life.api,
+      npcClickable: (id) => { const sp = life.api.npcScreen(id); if (!sp) return null; const e = { clientX: sp.x, clientY: sp.y }, nb = pickHit(e), nn = life.pickNpc(e); return nn && nn.npc.id === id && (!nb || nn.distance < nb.distance) ? sp : null; },
       refresh: () => loadStatus(true), capture: () => { renderer.render(scene, camera); return canvas.toDataURL("image/png"); }, setCamera: (s) => putCam(s), camState,
       screenPos: (id) => { const r = canvas.getBoundingClientRect(), top = bmap[id].userData.top, b = bmap[id].position, v = new THREE.Vector3();
         for (const fy of [0.35, 0.55, 0.2, 0.75, 0.1]) for (const dx of [0, -3, 3, -5, 5]) { v.set(b.x + dx, top * fy, b.z); const q = v.clone().project(camera); if (q.z > 1 || Math.abs(q.x) > 0.97 || Math.abs(q.y) > 0.97) continue; ptr.set(q.x, q.y); ray.setFromCamera(ptr, camera); const hit = ray.intersectObjects(pickables, false)[0]; if (hit && hit.object.userData.bid === id) { const x = r.left + (q.x * 0.5 + 0.5) * r.width, y = r.top + (-q.y * 0.5 + 0.5) * r.height; if (document.elementFromPoint(x, y) === canvas) return { x, y }; } }
         return null; },
     };
-    return { canvas, life, resize, applyQuality, start, stop, home, flyDistrict, returned, onStatus: () => { { const bad = Object.values(status).filter((x) => x.status === "warning" || x.status === "failed").length; life.setFacts({ alert: bad > 0, alertCount: bad, agentsActive: summary.agents_active || 0 }); } Object.entries(beacons).forEach(([id, b]) => { b.material = beaconMats[stOf(id).status] || beaconMats.idle; }); buildStreams(); paintBoard(); activity = 0.5 + Math.min(1.5, Object.values(status).filter((s) => s.status === "active").length / 6); kick(); },
-      dispose: () => { stop(); life?.dispose(); audio.dispose(); ro.disconnect(); document.removeEventListener("fullscreenchange", onFs); document.removeEventListener("visibilitychange", onVis); controls.dispose();
+    return { canvas, life, env, resize, applyQuality, start, stop, home, flyDistrict, returned, onStatus: () => { { const bad = Object.values(status).filter((x) => x.status === "warning" || x.status === "failed").length; life.setFacts({ alert: bad > 0, alertCount: bad, agentsActive: summary.agents_active || 0 }); } Object.entries(beacons).forEach(([id, b]) => { b.material = beaconMats[stOf(id).status] || beaconMats.idle; }); buildStreams(); paintBoard(); activity = 0.5 + Math.min(1.5, Object.values(status).filter((s) => s.status === "active").length / 6); kick(); },
+      dispose: () => { stop(); life?.dispose(); env?.dispose(); audio.dispose(); ro.disconnect(); document.removeEventListener("fullscreenchange", onFs); document.removeEventListener("visibilitychange", onVis); controls.dispose();
         scene.traverse((o) => { o.geometry?.dispose?.(); const m = o.material; (Array.isArray(m) ? m : m ? [m] : []).forEach((x) => { x.map?.dispose?.(); x.emissiveMap?.dispose?.(); x.dispose?.(); }); }); disp.forEach((d) => d.dispose?.()); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); } };
   }
   if (gl) { try { scene3d = await buildScene(); } catch (e) { console.error("JARVIS City 3D failed", e); toast({ title: "3D city could not start", body: `${e.message}. Showing the building list instead.`, level: "warning" }, 9000); } }
@@ -250,7 +253,7 @@ export async function jarvisCity(root) {
   const lowBtn = btn("", () => { lowPower = !lowPower; userLow = !lowPower; localStorage.setItem("jarvis_jc_low", lowPower ? "1" : "0"); syncLow(); scene3d?.applyQuality(); }, "sm");
   function syncLow() { lowBtn.textContent = lowPower ? "Low power: on" : "Low power: off"; } syncLow();
   // ---- City 2.0 settings, optional sound and cached dialogue (the settings panel only exists when the 3D city does)
-  const onCityChange = (key) => { scene3d?.life.settingsChanged(key); if (key === "sound.on" || key === "reset") applyAudio(); };
+  const onCityChange = (key) => { scene3d?.life.settingsChanged(key); if (key === "env" || key === "reset") scene3d?.env.applyPreset(cityCfg.env); if (key.startsWith("fx.") || key === "reset") scene3d?.env.applyFlags(); if (key === "sound.on" || key === "reset") applyAudio(); };
   function applyAudio() { if (!scene3d) return; if (cityCfg.sound.on) audio.enable(() => scene3d.life.api.audioState(), cityCfg).catch((e) => toast({ title: "Sound could not start", body: e.message, level: "warning" })); else audio.disable(); }
   async function loadDialogue() { try { const r = await get("/api/city/dialogue"); const n = scene3d?.life.addDialogue(r.conversations); aiNote.textContent = r.conversations.length ? `${r.conversations.length} AI-written conversations cached (${r.updated ? "last " + new Date(r.updated * 1000).toLocaleDateString() : ""}).` : "No AI-written dialogue cached yet."; return n; } catch { return 0; } }
   const aiNote = h("small", { class: "muted" }, "");

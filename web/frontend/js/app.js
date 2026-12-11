@@ -4,6 +4,7 @@ import { h, toast } from "./ui.js";
 import { views } from "./views.js";
 import { voice } from "./voice.js";
 import * as perf from "./perf.js";
+import { icon } from "./icons.js";
 
 // Tabs kept mounted (never torn down) so revisiting one is instant – no re-fetch, no blank panel.
 // Bounded: this machine has no swap, so unlimited mounted tabs is not an option; the least-recently
@@ -81,7 +82,10 @@ function shell() {
   const backbar = h("div", { class: "backbar", id: "backbar", hidden: true },
     h("a", { class: "btn primary sm back-btn", href: "#/city", id: "backToDashboard", "aria-label": "Return to JARVIS City" }, h("span", { class: "arrow" }, "←"), " RETURN TO JARVIS CITY"),
     h("span", { class: "backbar-title", id: "backbarTitle" }));
-  app.replaceChildren(h("div", { class: "stage" }, bar, backbar, main));
+  // Mobile navigation: a compact bottom bar to the main destinations (the same pages the city opens – no extra destinations). CSS shows it on phones only.
+  const MOB = [["city", "City", "#/city"], ["hub", "Hub", "#/hub"], ["assistant", "Assistant", "#/command"], ["operations", "Ops", "#/operations"], ["remote", "Remote", "#/remote"]];
+  const mnav = h("nav", { class: "mnav", id: "mnav", "aria-label": "Main destinations" }, MOB.map(([ic, label, href]) => h("a", { class: "mnav-item", href, "data-route": href.slice(2) }, icon(ic), h("span", {}, label))));
+  app.replaceChildren(h("div", { class: "stage" }, bar, backbar, main, mnav));
   loadApps();
   refreshSerious();
 }
@@ -191,6 +195,7 @@ function route() {
   const appName = pageName(key);
   const t = document.getElementById("appTitle"); if (t) t.textContent = key === "city" ? "" : appName;
   const back = document.getElementById("backbar"); if (back) back.hidden = key === "city";
+  document.querySelectorAll("#mnav .mnav-item").forEach((a) => { const on = a.dataset.route === key; a.classList.toggle("on", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"); });
   document.body.classList.toggle("has-backbar", key !== "city");
   const bt = document.getElementById("backbarTitle"); if (bt) bt.textContent = appName;
   if (hasToken() || isDesktop) post("/api/ui/state", { route: key }).catch(() => {});

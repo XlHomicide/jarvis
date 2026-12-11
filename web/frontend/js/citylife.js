@@ -200,8 +200,11 @@ export function createCityLife({ THREE, scene, camera, controls, canvas, stage, 
   // ------------------------------------------------------------------ picking
   const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
   function pickNpc(ev) {
-    if (!cfg.fx.pedestrians) return null; const r = canvas.getBoundingClientRect(); ptr.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1); ray.setFromCamera(ptr, camera);
-    let best = null; for (const k of ["torso", "head"]) { parts[k].computeBoundingSphere(); const hit = ray.intersectObject(parts[k], false)[0]; if (hit && hit.instanceId != null && (!best || hit.distance < best.distance)) best = { distance: hit.distance, npc: sim.npcs[hit.instanceId] }; }
+    if (!cfg.fx.pedestrians) return null; const r = canvas.getBoundingClientRect(); parts.torso.computeBoundingSphere(); parts.head.computeBoundingSphere();
+    const tol = ev.pointerType === "touch" ? 16 : 5, offs = [[0, 0]]; for (let k = 0; k < 8; k++) offs.push([Math.cos((k * Math.PI) / 4) * tol, Math.sin((k * Math.PI) / 4) * tol]);   // people are tiny on a phone: a fingertip-sized target
+    let best = null, bestOff = 1e9;
+    for (const [ox, oy] of offs) { ptr.set(((ev.clientX + ox - r.left) / r.width) * 2 - 1, -((ev.clientY + oy - r.top) / r.height) * 2 + 1); ray.setFromCamera(ptr, camera);
+      for (const k of ["torso", "head"]) { const hit = ray.intersectObject(parts[k], false)[0]; if (hit && hit.instanceId != null) { const o = Math.hypot(ox, oy); if (!best || o < bestOff - 0.01 || (Math.abs(o - bestOff) < 0.01 && hit.distance < best.distance)) { best = { distance: hit.distance, npc: sim.npcs[hit.instanceId] }; bestOff = o; } } } if (best && bestOff === 0) break; }
     return best && best.npc?.present && !best.npc.inside ? best : null;
   }
 
@@ -217,7 +220,7 @@ export function createCityLife({ THREE, scene, camera, controls, canvas, stage, 
     if (cfg.fx.pedestrians) { let left = Math.min(dt, 0.5); while (left > 1e-6) { const st = Math.min(0.1, left); sim.update(st); left -= st; } } else sim.state.time += dt;      // city time follows real time even when the laptop renders slowly
     if (far && frameN % 2) { /* distant people update at half rate */ } else updateChars(dt, far);
     updateBubbles(far, camDist); updateCars(dt); if (frameN % 3 === 0) paintLights();
-    if (E.screens) { screens.forEach((s) => (s.m.visible = true)); if (frameN % 8 === 0) { const s = screens[screenIdx++ % screens.length]; if (s) drawScreen(s, clock); } } else screens.forEach((s) => (s.m.visible = false));
+    if (E.screens) { screens.forEach((s) => (s.m.visible = true)); let n = 0; for (const s of screens) if (clock >= (s.next || 0) && n < 2) { drawScreen(s, clock); s.next = clock + 0.3; n++; } } else screens.forEach((s) => (s.m.visible = false));      // time-based, so they animate at any frame rate
     ads.forEach((a, i) => { a.m.visible = E.ads; if (E.ads) { a.m.rotation.y += dt * 0.25; a.m.position.y = 38 + Math.sin(clock + i) * 0.8; if (frameN % 30 === 0) drawAd(a, clock); } });
     if (frameN % 20 === 0) paintLamps();
     props.monitors.visible = true;
