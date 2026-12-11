@@ -31,16 +31,15 @@ function health() {
   });
 }
 
-async function ensureCore() {
-  if (await health()) return true;
-  // Prefer the systemd user service; fall back to starting the core directly.
+// Prefer the systemd user service; fall back to starting the core directly. Fire-and-forget: the
+// offline() splash's own poll loop (below) is what notices the moment the core answers, so the
+// window appears immediately instead of staying blank for however long this takes.
+function startCoreService() {
   try { execFileSync("systemctl", ["--user", "start", "jarvis-core.service"], { stdio: "ignore", timeout: 15000 }); }
   catch {
     const py = path.join(ROOT, ".venv", "bin", "python");
     if (fs.existsSync(py)) spawn(py, ["-m", "backend.main"], { cwd: ROOT, detached: true, stdio: "ignore" }).unref();
   }
-  for (let i = 0; i < 60; i++) { if (await health()) return true; await new Promise((r) => setTimeout(r, 500)); }
-  return false;
 }
 
 function desktopToken() {
@@ -111,7 +110,11 @@ app.whenReady().then(async () => {
   globalShortcut.register("Control+Alt+J", () => send("voice"));
   globalShortcut.register("Control+Alt+Shift+J", show);
 
-  if (await ensureCore()) createWindow(); else offline();
+  // The common case – the core is already running as the systemd service – answers in a few ms, so this
+  // stays effectively instant. Only a genuine cold start (service not up yet) falls through to the splash,
+  // which now appears right away instead of after up to 30s of a blank window.
+  if (await health()) createWindow();
+  else { offline(); startCoreService(); }
 });
 app.on("before-quit", () => { quitting = true; });
 app.on("will-quit", () => globalShortcut.unregisterAll());

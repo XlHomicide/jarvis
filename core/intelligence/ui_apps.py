@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _replace
 
 from core.events import bus
 
@@ -35,17 +35,34 @@ class App:
     description: str = ""
     group: str = "Applications"
     desktop_only: bool = False
+    nav: bool = True                 # listed in the navigation drawer (False = reachable by voice/text only)
+    hub: int | None = None           # position on the circular hub (clockwise from the top); None = not on the hub
+    hub_label: str = ""              # short label on the hub (defaults to the name)
     words: tuple[str, ...] = field(default=(), compare=False)
 
 
 APPS: list[App] = [
-    App("assistant", "command", "Main Assistant", "◎", ("assistant", "main assistant", "command centre", "command center",
+    App("hub", "hub", "Command Hub", "◎", ("hub", "command hub", "circular menu", "radial menu", "main menu", "navigation hub"),
+        "Circular navigation around the JARVIS core: every application one tap away.", "JARVIS"),
+    App("voice", "speech", "Voice", "♪", ("voice", "voice settings", "speech", "text to speech", "tts", "microphone"),
+        "Voice engine status, voice selection, speed, volume and a live speech test.", "JARVIS"),
+    App("terminal", "terminal", "Kali Terminal", "›_", ("terminal", "kali terminal", "shell", "console", "command line", "bash"),
+        "Real terminal sessions on this Kali machine (desktop only).", "Applications", True),
+    App("vpn", "vpn", "VPN Manager", "⛨", ("vpn", "vpn manager", "wireguard", "openvpn", "my vpn", "connect vpn"),
+        "Connect, disconnect and verify your VPN through NetworkManager.", "Applications"),
+    App("trading", "trading", "Trading Centre", "↗", ("trading", "trading centre", "trading center", "paper trading", "broker", "portfolio"),
+        "Paper trading with virtual money, and real broker accounts kept strictly separate.", "Applications"),
+    App("discord", "discord", "Discord Bot Creator", "✎", ("discord", "discord bot", "discord bot creator", "bot creator", "make a bot"),
+        "Generate, edit, run and export Discord bots in Python or JavaScript.", "Applications"),
+    App("city", "city", "JARVIS City", "⌂", ("jarvis city", "city", "the city", "agent city", "system city", "living city"),
+        "An interactive city of your real agents, modules and services – every building shows live state.", "Applications"),
+    App("assistant", "command", "AI Assistant", "◎", ("assistant", "main assistant", "command centre", "command center",
         "home", "main screen", "home screen", "jarvis"), "The main JARVIS assistant screen.", "JARVIS"),
     App("dashboard", "dashboard", "Dashboard", "◉", ("dashboard", "overview"), "Status overview.", "JARVIS"),
-    App("chat", "chat", "Chat", "✦", ("chat", "conversations", "chat history"), "Conversations with JARVIS.", "JARVIS"),
+    App("chat", "chat", "Chat History", "✦", ("chat", "conversations", "chat history"), "Conversations with JARVIS.", "JARVIS"),
     App("approvals", "approvals", "Approvals", "⚑", ("approvals", "approval queue", "pending approvals", "requests"),
         "Pending and past approval requests.", "JARVIS"),
-    App("system", "system", "System Control Centre", "⌁", ("system control centre", "system control center", "system control",
+    App("system", "system", "System Monitor", "⌁", ("system control centre", "system control center", "system control",
         "system monitor", "system centre", "system center", "system", "processes", "task manager", "performance",
         "system performance"), "Processes, applications, Docker, commands and background jobs.", "Applications"),
     App("devstudio", "devstudio", "Developer Studio", "⌨", ("developer studio", "dev studio", "code editor", "editor", "ide",
@@ -67,14 +84,20 @@ APPS: list[App] = [
         "connections", "open ports"), "Interfaces, Wi-Fi, connections, open ports, LAN devices, Tailscale and diagnostics.", "Applications"),
     App("files", "files", "File Commander", "▤", ("file commander", "files", "file manager", "my files", "file browser"),
         "Two-panel file manager: previews, archives, search, properties, organise, undo.", "Applications"),
+    App("downloads", "downloads", "Downloads", "⇩", ("downloads", "download manager", "my downloads", "downloads panel"),
+        "Download files with live progress: speed, ETA, pause/resume, cancel, retry, checksum verification.", "Applications"),
     App("ai-models", "settings", "AI Model Manager", "✧", ("ai model manager", "ai models", "my ai models", "models",
         "model manager", "ai settings", "ai providers"), "AI providers, models, Auto routing, usage, cost and budget.", "Applications"),
     App("diagnostics", "diagnostics", "Diagnostics", "✚", ("diagnostics", "health check", "system diagnostics"),
         "System and JARVIS health checks with fixes.", "Applications"),
+    App("perfmon", "perfmon", "Performance Monitor", "⏱", ("performance monitor", "performance", "perf monitor",
+        "latency", "speed", "how fast", "benchmarks"),
+        "Real measurements: startup time, tab-switch time, chat time-to-first-token, voice time-to-first-audio and system load.",
+        "Applications"),
     App("modules", "modules", "Modules", "▣", ("modules", "integrations", "module manager"),
         "Optional modules: install, configure, health.", "Applications"),
     App("sideapps", "sideapps", "PS4 Tools", "▥", ("side applications", "side apps", "ps4 tools", "bo2 injector",
-        "arise", "arise rtm", "black ops injector"), "Black Ops 2 Injector and Arise Outfit RTM inside JARVIS.", "Applications"),
+        "arise", "arise rtm", "black ops injector", "rtm", "rtm tool", "my rtm", "enkish rtm", "gta rtm"), "Your own PS4 tools – the Black Ops 2 Injector and the ENKISH GTA RTM application – launched and supervised by JARVIS.", "Applications"),
     App("evolution", "evolution", "Evolution Centre", "⧉", ("evolution", "evolution centre", "evolution center",
         "self development", "upgrades"), "Self-development tasks, extensions and history.", "Applications"),
     App("agents", "agents", "Agents", "⬡", ("agents", "ai agents", "agent list"), "JARVIS's specialist agents and tools.", "Applications"),
@@ -115,6 +138,17 @@ APPS: list[App] = [
     App("updates", "updates", "Updates", "⟳", ("updates", "update centre", "update center"), "JARVIS updates and rollback.", "JARVIS"),
     App("settings", "settings", "Settings", "⚙", ("settings", "preferences", "configuration"), "Settings.", "JARVIS"),
 ]
+# ---- the ONE navigation configuration --------------------------------------------------------------------------------
+# HUB: circular main dashboard, clockwise from the top: id -> (hub label). Order here IS the order on screen.
+HUB_ORDER = [("dashboard", "Dashboard"), ("assistant", "AI Assistant"), ("voice", "Voice"), ("terminal", "Kali Terminal"),
+             ("city", "JARVIS City"), ("agents", "Agents"), ("modules", "Modules"), ("downloads", "Downloads"),
+             ("vpn", "VPN Manager"), ("trading", "Trading Centre"), ("discord", "Discord Bot Creator"),
+             ("sideapps", "PS4 Tools"), ("settings", "Settings"), ("system", "System Monitor")]
+# reachable by voice/text but not shown as a second menu entry (same page as another item)
+NAV_HIDDEN = {"ai-models"}
+_hub = {aid: (i, label) for i, (aid, label) in enumerate(HUB_ORDER)}
+APPS[:] = [_replace(a, nav=a.id not in NAV_HIDDEN, hub=_hub[a.id][0] if a.id in _hub else None,
+                                              hub_label=_hub[a.id][1] if a.id in _hub else "") for a in APPS]
 BY_ID = {a.id: a for a in APPS}
 
 # Applications from the side-application brief that are not built yet: named honestly instead of opening a mock-up.
@@ -240,8 +274,8 @@ def open_apps() -> str:
 
 
 def listing(client: str) -> list[dict]:
+    """The navigation configuration as served to the web app (drawer + circular hub). One entry per page."""
     kind = "desktop" if client == "desktop" else "remote"
-    return [{"id": a.id, "route": a.route, "name": a.name, "icon": a.icon, "group": a.group, "description": a.description}
-            for a in APPS if not (a.desktop_only and kind != "desktop") and a.id != "ai-models"] + \
-           [{"id": "ai-models", "route": "settings", "name": "AI Model Manager", "icon": "✧", "group": "Applications",
-             "description": BY_ID["ai-models"].description}]
+    return [{"id": a.id, "route": a.route, "name": a.name, "icon": a.icon, "group": a.group, "description": a.description,
+             "nav": a.nav, "hub": a.hub, "hub_label": a.hub_label or a.name, "desktop_only": a.desktop_only}
+            for a in APPS if not (a.desktop_only and kind != "desktop")]

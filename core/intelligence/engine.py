@@ -211,6 +211,33 @@ def capability_status() -> str:
     return "\n".join(lines)
 
 
+_MEM0_TIMEOUT_S = 0.2
+_mem0_pool = None
+
+
+def _mem0_executor():
+    global _mem0_pool
+    if _mem0_pool is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _mem0_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="mem0ctx")
+    return _mem0_pool
+
+
+def _mem0_context_bounded(user_text: str) -> str:
+    """Mem0's embedding + on-disk vector search has no timeout of its own; never let it stall the
+    first token – if it isn't back within the deadline, skip it for this message (the orphaned
+    call finishes on its own and its result is simply discarded)."""
+    from concurrent.futures import TimeoutError as FutureTimeout
+    from modules import manager
+    fut = _mem0_executor().submit(manager.get("mem0").prompt_context, user_text)
+    try:
+        return fut.result(timeout=_MEM0_TIMEOUT_S)
+    except FutureTimeout:
+        from core import perf
+        perf.record("mem0_context_timeout", ms=round(_MEM0_TIMEOUT_S * 1000, 1))
+        return ""
+
+
 def system_prompt(user_text: str = "") -> str:
     from backend.services import kv
     from memory.store import relevant_memories
@@ -218,9 +245,10 @@ def system_prompt(user_text: str = "") -> str:
     name = s.get("user_name") or "sir"
     mems = relevant_memories(user_text, limit=15)
     mem_text = "\n".join(f"- [{m['kind']}] {m['content']}" for m in mems) or "- (none yet)"
+    learned = ""
     try:
         from modules import manager
-        learned = manager.get("mem0").prompt_context(user_text)
+        learned = _mem0_context_bounded(user_text)
     except Exception:
         learned = ""
     if learned:
@@ -306,7 +334,7 @@ def chat(text: str, principal: Principal, conversation_id: int | None = None, so
             speech.feed(lead + " ")
     from core.intelligence import providers
     used = active_model(cid)
-    info: dict = {}
+    info: dict = {"t0": time.time()}
     nofallback = "" if used == "auto" else " I have not switched to another model."
     try:
         reply = _run_loop(cid, text, principal, source, actions, voice, speech, info)
@@ -340,11 +368,14 @@ def chat(text: str, principal: Principal, conversation_id: int | None = None, so
         reply = f"{lead}\n\n{reply}"
     msg = store_message(cid, "assistant", reply, "jarvis", model=used, route=info.get("route"))
     _maybe_title(cid, text)
+    if info.get("t0"):
+        from core import perf
+        perf.record("chat_total", ms=round((time.time() - info["t0"]) * 1000, 1), conversation_id=cid, model=used)
     return {"conversation_id": cid, "reply": reply, "message": msg, "actions": actions, "model": used,
             "route": info.get("route"), "review": review}
 
 
-def _model_round(prov, m: str, messages: list, tools: list, cid: int, speech, native: dict, stream: bool):
+def _model_round(prov, m: str, messages: list, tools: list, cid: int, speech, native: dict, stream: bool, t0: float | None = None):
     """One model turn through the selected provider. Streams text deltas (chat.delta) and feeds speech as the words
     arrive; text of a tool-calling round is not the answer, so it is withdrawn (reset) and never spoken."""
     state = {"tools": False, "shown": False}
@@ -355,6 +386,9 @@ def _model_round(prov, m: str, messages: list, tools: list, cid: int, speech, na
     def on_text(t: str):
         if state["tools"]:
             return
+        if not state["shown"] and t0:
+            from core import perf
+            perf.record("chat_ttft", ms=round((time.time() - t0) * 1000, 1), conversation_id=cid)
         state["shown"] = True
         bus.publish("chat.delta", {"conversation_id": cid, "text": t})
         if speech is not None:
@@ -429,7 +463,7 @@ def _run_loop(cid: int, text: str, principal: Principal, source: str, actions: l
     for _ in range(serious_mode.tool_rounds()):
         messages = [{"role": "system", "content": sys}, *history(cid)]
         try:
-            content, tcs = _model_round(prov, m, messages, tools, cid, speech, native, prov.streams_tools)
+            content, tcs = _model_round(prov, m, messages, tools, cid, speech, native, prov.streams_tools, info.get("t0"))
         except providers.ProviderError as exc:
             if not auto or not queue or exc.kind in ("refusal", "budget"):
                 raise

@@ -102,6 +102,20 @@ def stop(jid: int) -> dict:
     return {"stopped": not still, "job_id": jid, **({"detail": "still running after SIGTERM"} if still else {})}
 
 
+def stop_all() -> int:
+    """Emergency stop: signal every running background job. Returns how many were running."""
+    _schema()
+    n = 0
+    for j in db.query("SELECT * FROM bg_jobs WHERE status='running'"):
+        if _alive(j["pid"], j["id"]):
+            try:
+                stop(j["id"])
+                n += 1
+            except Exception:
+                pass
+    return n
+
+
 def _refresh(j: dict) -> None:
     if j["status"] != "running" or _alive(j["pid"], j["id"]):
         return

@@ -3,19 +3,18 @@ import { api, bus, connect, disconnect, get, hasToken, isDesktop, post, setToken
 import { h, toast } from "./ui.js";
 import { views } from "./views.js";
 import { voice } from "./voice.js";
+import * as perf from "./perf.js";
 
-const NAV = [
-  ["command", "◎", "Command Centre"], ["dashboard", "◉", "Dashboard"], ["chat", "✦", "Chat"], ["approvals", "⚑", "Approvals"],
-  ["tasks", "☑", "Tasks & Notes"], ["calendar", "▦", "Calendar"], ["briefing", "☀", "Briefing"],
-  ["files", "▤", "Files"], ["system", "⌁", "System"], ["diagnostics", "✚", "Diagnostics"],
-  ["agents", "⬡", "Agents"], ["evolution", "⧉", "Evolution"], ["modules", "▣", "Modules"], ["sideapps", "▤", "Side Applications"], ["memory", "◈", "Memory"], ["market", "↗", "Markets & News"],
-  ["calls", "☏", "Calls"], ["notifications", "◔", "Notifications"], ["updates", "⟳", "Updates"],
-  ["settings", "⚙", "Settings"],
-];
+// Tabs kept mounted (never torn down) so revisiting one is instant – no re-fetch, no blank panel.
+// Bounded: this machine has no swap, so unlimited mounted tabs is not an option; the least-recently
+// visited is evicted (its cleanup actually called) once the cap is passed. See docs/… performance notes.
+const MAX_MOUNTED_VIEWS = 8;
+const PRELOAD_ROUTES = ["hub", "command", "dashboard"];
 
-const state = { me: null, counts: { approvals: 0, notifications: 0 }, connected: false, current: null, cleanup: null, apps: null };
+
+const state = { landing: "hub", me: null, counts: { approvals: 0, notifications: 0 }, connected: false, current: null, apps: null,
+  views: new Map(), viewOrder: [] };               // route key -> { root, cleanup }; viewOrder is the LRU list
 const MY_KIND = isDesktop ? "desktop" : "remote";
-const NAME = Object.fromEntries(NAV.map(([k, , l]) => [k, l]));
 
 // ------------------------------------------------------------------ on-demand navigation (no permanent sidebar)
 function navEl() { return document.getElementById("nav"); }
@@ -29,7 +28,19 @@ function toggleNav() { setNav(!navEl()?.classList.contains("open")); }
 function goApp(route) { setNav(false); if (location.hash !== `#/${route}`) location.hash = `#/${route}`; else route && window.dispatchEvent(new HashChangeEvent("hashchange")); }
 const app = document.getElementById("app");
 
+// Keyboard/viewport-aware sizing: --vvh is the *visible* viewport height (shrinks when the on-screen keyboard opens or
+// the browser bar shows), so inputs and the chat composer are never hidden under the keyboard.
+(function trackViewport() {
+  const vv = window.visualViewport; if (!vv) return;
+  let queued = false;
+  const apply = () => { queued = false; document.documentElement.style.setProperty("--vvh", `${Math.round(vv.height)}px`); };
+  // resize only (keyboard / browser bars). Never scroll the window from here: that fought the user's own scrolling.
+  vv.addEventListener("resize", () => { if (!queued) { queued = true; requestAnimationFrame(apply); } });
+  apply();
+})();
+
 function bootDone() {
+  perf.markAppReady();
   const b = document.getElementById("boot");
   b.classList.add("out"); setTimeout(() => b.remove(), 700);
   app.hidden = false;
@@ -66,8 +77,7 @@ function shell() {
   const nav = h("nav", { class: "nav", id: "nav" },
     h("div", { class: "brand" }, h("div", { class: "reactor small", id: "navReactor" }, h("div", { class: "ring r1" }), h("div", { class: "ring r2" }), h("div", { class: "ring r3" }), h("div", { class: "core" })),
       h("div", {}, h("b", {}, "JARVIS"), h("small", {}, isDesktop ? "Desktop · Kali" : "Remote access"))),
-    h("div", { id: "navList", class: "nav-list" }, NAV.map(([key, ico, label]) => h("a", { href: `#/${key}`, "data-view": key },
-      h("span", { class: "ico" }, ico), label, h("span", { class: "badge", id: `badge-${key}`, hidden: true })))),
+    h("div", { id: "navList", class: "nav-list" }),
     h("div", { class: "spacer" }),
     h("div", { class: "conn" }, h("span", { class: "dot", id: "connDot" }), h("span", { id: "connText" }, "Connecting…")),
     !isDesktop ? h("a", { href: "#", onclick: async (e) => { e.preventDefault(); await post("/api/auth/logout").catch(() => {}); clearToken(); authScreen(); } },
@@ -79,16 +89,50 @@ function shell() {
     h("div", { class: "right" },
       h("button", { class: "btn sm serious-pill", id: "seriousPill", title: "Serious Mode – click for settings (or say \u201cSerious Mode\u201d / \u201cNormal Mode\u201d)",
         onclick: () => { goApp("settings"); setTimeout(() => document.getElementById("seriousCard")?.scrollIntoView({ behavior: "smooth" }), 600); } }, "Normal mode"),
-      h("button", { class: "btn sm", id: "backToAssistant", hidden: true, title: "Return to the main assistant", onclick: () => goApp("command") }, "◎ Assistant"),
       h("a", { href: "#/approvals", class: "btn sm", id: "mApprovals", hidden: true }, "⚑ ", h("span", {})),
+      h("a", { href: "#/settings", class: "btn sm", id: "execPill", title: "Execution mode – click to change what JARVIS may run without asking" }, h("span", {}, "⚙"), h("span", { class: "lbl" }, " Manual approval")),
+      h("button", { class: "btn sm danger", id: "emergencyStop", title: "Stop every background job, download and spoken reply right now",
+        onclick: emergencyStop }, h("span", {}, "■"), h("span", { class: "lbl" }, " STOP")),
       h("span", { class: "dot", id: "mConn" })));
   const scrim = h("div", { class: "nav-scrim", id: "navScrim", onclick: () => setNav(false) });
   const main = h("main", { id: "main" });
-  app.replaceChildren(nav, scrim, h("div", { class: "stage" }, bar, main));
+  const backbar = h("div", { class: "backbar", id: "backbar", hidden: true },
+    h("a", { class: "btn primary sm back-btn", href: "#/hub", id: "backToDashboard", "aria-label": "Back to dashboard" }, h("span", { class: "arrow" }, "←"), " BACK TO DASHBOARD"),
+    h("span", { class: "backbar-title", id: "backbarTitle" }));
+  app.replaceChildren(nav, scrim, h("div", { class: "stage" }, bar, backbar, main));
   nav.addEventListener("click", (e) => { if (e.target.closest("a[data-view]")) setNav(false); });
   loadApps();
   refreshSerious();
 }
+
+// Emergency stop: one click halts every background shell job, in-progress download and any speech JARVIS is
+// generating or playing right now – always reachable, same as Serious Mode's indicator.
+async function emergencyStop() {
+  const btn = document.getElementById("emergencyStop");
+  if (btn) btn.disabled = true;
+  try {
+    const r = await post("/api/emergency_stop");
+    const parts = [];
+    if (r.background_jobs_stopped) parts.push(`${r.background_jobs_stopped} job(s)`);
+    if (r.downloads_cancelled) parts.push(`${r.downloads_cancelled} download(s)`);
+    if (r.speech_stopped) parts.push("speech");
+    toast({ title: "Emergency stop", body: parts.length ? `Stopped: ${parts.join(", ")}.` : "Nothing was running." });
+  } catch (e) { toast({ title: "Emergency stop failed", body: e.message, level: "error" }, 9000); }
+  finally { if (btn) btn.disabled = false; }
+}
+
+// Autonomous-execution indicator: shows whether any command categories are pre-approved (Settings → Execution preferences)
+async function refreshExecMode() {
+  const b = document.getElementById("execPill"); if (!b) return;
+  try {
+    const n = (await get("/api/execution-preferences")).filter((c) => c.auto_approved).length;
+    b.querySelector(".lbl").textContent = n ? ` Autonomous · ${n} auto-approved` : " Manual approval";
+    b.title = n ? `${n} command categories run without asking – click to review` : "Every change asks for approval – click to change";
+    b.classList.toggle("on", n > 0);
+  } catch {}
+}
+bus.on("connection", (on) => { if (on) refreshExecMode(); });
+window.addEventListener("hashchange", () => setTimeout(refreshExecMode, 800));
 
 // Serious Mode indicator: always visible in the top bar, on the desktop and the phone
 async function refreshSerious(st) {
@@ -102,22 +146,24 @@ async function refreshSerious(st) {
 
 // The navigation lists the applications from the shared registry (GET /api/ui/apps), grouped; the built-in list is the fallback.
 async function loadApps() {
-  try {
-    const apps = await get("/api/ui/apps"); state.apps = apps;
-    const list = document.getElementById("navList"); if (!list) return;
-    const groups = {};
-    apps.forEach((a) => (groups[a.group] ||= []).push(a));
-    const seen = new Set();
-    list.replaceChildren(...Object.entries(groups).flatMap(([g, items]) => [h("div", { class: "nav-group" }, g),
-      ...items.filter((a) => { const k = a.route + a.name; if (seen.has(k)) return false; seen.add(k); return true; }).map((a) =>
-        h("a", { href: `#/${a.route}`, "data-view": a.route, title: a.description },
-          h("span", { class: "ico" }, a.icon), a.name, h("span", { class: "badge", id: a.id === "ai-models" ? undefined : `badge-${a.route}`, hidden: true })))]));
-    refreshCounts();
-    const key = state.current; document.querySelectorAll(".nav a[data-view]").forEach((x) => x.classList.toggle("active", x.dataset.view === key));
-    const t = document.getElementById("appTitle"); const nm = apps.find((a) => a.route === key && a.id !== "ai-models")?.name;
-    if (t && key !== "command" && nm) t.textContent = nm;
-  } catch {}
+  let apps = null;
+  try { apps = await get("/api/ui/apps"); localStorage.setItem("jarvis_apps", JSON.stringify(apps)); }
+  catch { try { apps = JSON.parse(localStorage.getItem("jarvis_apps") || "null"); } catch { apps = null; } }
+  if (!apps) return;
+  state.apps = apps;
+  const list = document.getElementById("navList"); if (!list) return;
+  const groups = {};
+  apps.filter((a) => a.nav).forEach((a) => (groups[a.group] ||= []).push(a));
+  list.replaceChildren(...Object.entries(groups).flatMap(([g, items]) => [h("div", { class: "nav-group" }, g),
+    ...items.map((a) => h("a", { href: `#/${a.route}`, "data-view": a.route, title: a.description },
+      h("span", { class: "ico" }, a.icon), a.name, h("span", { class: "badge", id: `badge-${a.route}`, hidden: true })))]));
+  refreshCounts();
+  const key = state.current; document.querySelectorAll(".nav a[data-view]").forEach((x) => x.classList.toggle("active", x.dataset.view === key));
+  const t = document.getElementById("appTitle"); const nm = pageName(key);
+  if (t && key !== "hub" && nm) t.textContent = nm;
+  bus.emit("apps.loaded", apps);
 }
+const pageName = (route) => (state.apps || []).find((a) => a.route === route && a.nav)?.name || (state.apps || []).find((a) => a.route === route)?.name || "";
 
 function setBadge(key, n, cls = "") {
   const b = document.getElementById(`badge-${key}`); if (!b) return;
@@ -133,28 +179,96 @@ async function refreshCounts() {
   } catch {}
 }
 
-function route() {
-  const key = (location.hash.replace(/^#\//, "") || "command").split("?")[0];
-  const view = views[key] || views.command;
-  document.querySelectorAll(".nav a[data-view]").forEach((a) => a.classList.toggle("active", a.dataset.view === key));
-  const appName = (state.apps || []).find((a) => a.route === key && a.id !== "ai-models")?.name || NAME[key] || "";
-  const t = document.getElementById("appTitle"); if (t) t.textContent = key === "command" ? "" : appName;
-  const back = document.getElementById("backToAssistant"); if (back) back.hidden = key === "command";
-  if (hasToken() || isDesktop) post("/api/ui/state", { route: key }).catch(() => {});
-  if (state.cleanup) { try { state.cleanup(); } catch {} state.cleanup = null; }
-  const main = document.getElementById("main");
+// Touch a route's place in the LRU order (most-recently-used at the end).
+function touchLRU(key) {
+  const i = state.viewOrder.indexOf(key);
+  if (i >= 0) state.viewOrder.splice(i, 1);
+  state.viewOrder.push(key);
+}
+
+// Evict least-recently-used mounted views past the cap – actually tears them down (cleanup + remove)
+// so timers/listeners are freed, not just hidden, protecting this swapless machine's RAM.
+function evictOverflow() {
+  while (state.viewOrder.length > MAX_MOUNTED_VIEWS) {
+    const victim = state.viewOrder.find((k) => k !== state.current);
+    if (!victim) break;
+    state.viewOrder.splice(state.viewOrder.indexOf(victim), 1);
+    const entry = state.views.get(victim);
+    if (entry) { try { entry.cleanup?.(); } catch {} entry.root.remove(); state.views.delete(victim); }
+  }
+}
+
+// Mount a route in the background (used for startup preload) without making it visible.
+function mountHidden(key) {
+  if (state.views.has(key)) return;
+  const view = views[key]; if (!view) return;
   const root = h("div", { class: "view" });
-  main.replaceChildren(root); main.scrollTop = 0;
+  root.hidden = true;
+  document.getElementById("main")?.append(root);
+  const entry = { root, cleanup: null };
+  state.views.set(key, entry);
+  touchLRU(key);
+  Promise.resolve(view(root, { me: state.me })).then((cleanup) => { entry.cleanup = typeof cleanup === "function" ? cleanup : null; })
+    .catch(() => { state.views.delete(key); root.remove(); });
+}
+
+function route() {
+  const key = (location.hash.replace(/^#\//, "") || state.landing).split("?")[0];
+  document.querySelectorAll(".nav a[data-view]").forEach((a) => a.classList.toggle("active", a.dataset.view === key));
+  const appName = pageName(key);
+  const t = document.getElementById("appTitle"); if (t) t.textContent = key === "hub" ? "" : appName;
+  const back = document.getElementById("backbar"); if (back) back.hidden = key === "hub";
+  document.body.classList.toggle("has-backbar", key !== "hub");
+  const bt = document.getElementById("backbarTitle"); if (bt) bt.textContent = appName;
+  if (hasToken() || isDesktop) post("/api/ui/state", { route: key }).catch(() => {});
+  const main = document.getElementById("main");
+  const prev = state.current && state.views.get(state.current);
+  if (prev) { prev.root.hidden = true; try { prev.cleanup?.onHide?.(); } catch {} }   // kept mounted, not destroyed: instant to come back to
+  perf.markStart("tab", key);
+  const cached = state.views.get(key);
+  if (cached) {                                      // already visited this session: show it instantly
+    cached.root.hidden = false;
+    state.current = key;
+    touchLRU(key);
+    try { cached.cleanup?.onShow?.(); } catch {}
+    perf.markEnd("tab", key, { cached: true });
+    return;
+  }
+  const view = views[key];
+  if (!view) {                                       // a link to a page that does not exist: say so, go home – never show another page
+    toast({ title: "Page not found", body: `There is no page “${key}”. Returning to the dashboard.`, level: "warning" }, 6000);
+    location.replace("#/hub"); return;
+  }
+  const root = h("div", { class: "view" });
+  main.append(root); main.scrollTop = 0;
   state.current = key;
-  Promise.resolve(view(root, { me: state.me })).then((cleanup) => { if (typeof cleanup === "function") state.cleanup = cleanup; })
-    .catch((e) => root.append(h("div", { class: "card" }, h("h3", {}, "Error"), e.message)));
+  const entry = { root, cleanup: null };
+  state.views.set(key, entry);
+  touchLRU(key);
+  Promise.resolve(view(root, { me: state.me }))
+    .then((cleanup) => { entry.cleanup = typeof cleanup === "function" ? cleanup : null; perf.markEnd("tab", key, { cached: false }); })
+    .catch((e) => { root.append(h("div", { class: "card" }, h("h3", {}, "Error"), e.message)); perf.markEnd("tab", key, { cached: false, error: true }); });
+  evictOverflow();
+}
+
+// After the first screen is up, quietly mount the few most-used tabs in the background (staggered,
+// never all at once – this machine has no swap) so switching to them is instant on the first real visit too.
+function preloadCommonTabs() {
+  let delay = 400;
+  for (const key of PRELOAD_ROUTES) {
+    if (key === state.current) continue;
+    setTimeout(() => mountHidden(key), delay);
+    delay += 600;
+  }
 }
 
 async function start() {
   if (!hasToken() && !isDesktop) return authScreen();
   try { state.me = await get("/api/me"); }
   catch (e) { if (e.status === 401) return authScreen(); toast({ title: "JARVIS core unreachable", body: e.message, level: "error" }, 15000); setTimeout(start, 3000); return; }
+  try { const lp = (await get("/api/settings")).preferences.landing_page; if (lp === "hub" || lp === "command") state.landing = lp; } catch { /* default start screen */ }
   shell(); connect(); route(); refreshCounts(); bootDone();
+  setTimeout(preloadCommonTabs, 1500);   // after the real screen is already up and interactive
 }
 
 // ------------------------------------------------------------------ global realtime handlers

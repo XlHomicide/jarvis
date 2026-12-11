@@ -6,7 +6,8 @@
 // "voice.segment" per sentence; this player fetches each as soon as it is ready and plays them
 // in order, back to back. Stop / barge-in / a new message drop everything not yet spoken.
 // Wake-word mode listens for speech segments and only acts when the transcript starts with the wake word.
-import { api, bus, authToken } from "./api.js";
+import { api, bus, authToken, put } from "./api.js";
+import { mic } from "./mic.js";
 
 const SILENCE_MS = 1100, MIN_SPEECH_MS = 350, MAX_UTTERANCE_MS = 20000;
 
@@ -28,68 +29,74 @@ class Voice {
     // Playback buffer (Settings → Voice → "Speech buffer"): seconds of audio to have ready before speaking starts,
     // and again after a sentence arrived late. 0 = start with the first sentence (lowest latency).
     this.bufferS = 0;
+    this.volume = 1;
     this.loadPrefs();
   }
   loadPrefs() {
-    api("/api/settings").then((s) => { this.bufferS = Math.max(0, Math.min(10, Number(s.preferences?.voice_buffer_s) || 0)); }).catch(() => {});
+    api("/api/settings").then((s) => {
+      this.bufferS = Math.max(0, Math.min(10, Number(s.preferences?.voice_buffer_s) || 0));
+      this.setVolume(s.preferences?.voice_volume, false);
+    }).catch(() => {});
+  }
+  // Volume applies to every spoken segment (they all share this.audio). persist=false is used when loading the
+  // saved preference at startup, so it is not written straight back to itself.
+  setVolume(v, persist = true) {
+    this.volume = Math.max(0, Math.min(1, Number(v)));
+    if (Number.isNaN(this.volume)) this.volume = 1;
+    this.audio.volume = this.volume;
+    if (persist) put("/api/settings", { preferences: { voice_volume: this.volume } }).catch(() => {});
   }
 
   set(state) { this.state = state; bus.emit("voice.state", state); }
   // a spoken reply is in progress: audio still being generated or played
   busy() { return !!this.sp || this.state === "speaking"; }
 
-  async devices() {
-    try { await navigator.mediaDevices.getUserMedia({ audio: true }).then((s) => s.getTracks().forEach((t) => t.stop())); } catch {}
-    const all = await navigator.mediaDevices.enumerateDevices();
-    return { inputs: all.filter((d) => d.kind === "audioinput"), outputs: all.filter((d) => d.kind === "audiooutput") };
-  }
+  // Lists microphones/speakers WITHOUT prompting (labels are blank until the user has allowed access once).
+  async devices() { const d = await mic.refreshDevices(); return { inputs: d.inputs, outputs: d.outputs }; }
   setMic(id) { this.deviceId = id; localStorage.setItem("jarvis_mic", id); if (this.stream) this.restart(); }
   async setSpeaker(id) { this.outputId = id; localStorage.setItem("jarvis_speaker", id);
     if (this.audio.setSinkId) try { await this.audio.setSinkId(id); } catch {} }
   setThreshold(v) { this.threshold = v; localStorage.setItem("jarvis_vad", String(v)); }
 
   async _open() {
-    if (this.stream) return;
-    if (!navigator.mediaDevices?.getUserMedia) throw new Error("Microphone not available (needs HTTPS or the desktop app)");
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { deviceId: this.deviceId ? { exact: this.deviceId } : undefined, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const src = this.ctx.createMediaStreamSource(this.stream);
-    this.analyser = this.ctx.createAnalyser(); this.analyser.fftSize = 1024;
-    src.connect(this.analyser);
-    if (this.outputId && this.audio.setSinkId) try { await this.audio.setSinkId(this.outputId); } catch {}
+    if (this.stream && this.stream.active) return;
+    this.stream = await mic.acquire(this.deviceId);        // shared single request; throws with .status/.userMessage
+    this.ctx = mic.ctx; this.analyser = mic.analyser;
+    this._buf = new Float32Array(this.analyser.fftSize);   // reused every tick (no per-frame allocation)
+    if (this.outputId && this.audio.setSinkId) this.audio.setSinkId(this.outputId).catch(() => {});
   }
 
   close() {
     this.mode = null; this._stopRecorder();
-    this.stream?.getTracks().forEach((t) => t.stop()); this.stream = null;
-    this.ctx?.close(); this.ctx = null;
-    cancelAnimationFrame(this._raf);
+    clearInterval(this._timer); this._timer = null;
+    this.stream = null; this.ctx = null; this.analyser = null;
+    mic.release();                                         // stops the tracks and closes the audio graph
     this.set("idle");
   }
   async restart() { const m = this.mode; this.close(); if (m) await this.start(m); }
 
   level() {
     if (!this.analyser) return 0;
-    const buf = new Float32Array(this.analyser.fftSize);
-    this.analyser.getFloatTimeDomainData(buf);
-    let sum = 0; for (const v of buf) sum += v * v;
-    return Math.sqrt(sum / buf.length);
+    this.analyser.getFloatTimeDomainData(this._buf);
+    let sum = 0; for (let i = 0; i < this._buf.length; i++) sum += this._buf[i] * this._buf[i];
+    return Math.sqrt(sum / this._buf.length);
   }
 
   // mode "push": record one utterance now; mode "wake": always listen for the wake word
   async start(mode = "push") {
     await this._open();
-    if (this.ctx.state === "suspended") await this.ctx.resume();
     this.mode = mode;
     this.set(mode === "wake" ? "wake" : "listening");
     this._loop();
   }
 
+  // Voice-activity detection runs on a 50 ms timer (20 Hz), not every animation frame: the analysis is a few hundred
+  // multiplications and never competes with rendering or scrolling.
   _loop() {
     let speaking = false, speechStart = 0, lastVoice = 0;
-    const tick = () => {
-      if (!this.mode) return;
+    clearInterval(this._timer);
+    this._timer = setInterval(() => {
+      if (!this.mode) { clearInterval(this._timer); this._timer = null; return; }
       const lvl = this.level(); bus.emit("voice.level", lvl);
       const now = performance.now();
       const loud = lvl > this.threshold;
@@ -105,9 +112,7 @@ class Voice {
           this._finish(dur >= MIN_SPEECH_MS);
         }
       }
-      this._raf = requestAnimationFrame(tick);
-    };
-    tick();
+    }, 50);
   }
 
   _startRecorder() {
@@ -266,6 +271,7 @@ class Voice {
 }
 
 export const voice = new Voice();
+bus.on("mic.lost", () => { if (voice.mode) voice.close(); });
 bus.on("voice.play", (d) => { if (document.visibilityState === "visible" && localStorage.getItem("jarvis_autoplay") !== "0") voice.play(d.url); });
 bus.on("voice.stop", () => { if (!voice.audio.paused) voice.audio.pause(); });
 bus.on("voice.segment", (d) => voice._segment(d));

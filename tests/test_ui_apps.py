@@ -71,7 +71,7 @@ def test_close_returns_to_assistant_and_names_the_app(monkeypatch):
     sent = []
     monkeypatch.setattr(ui_apps.bus, "publish", lambda ev, data: sent.append((ev, data)))
     ui_apps.set_open("desktop", "system")
-    assert ui_apps.handle("close this application", "desktop") == "Closed System Control Centre. Back to the main assistant."
+    assert ui_apps.handle("close this application", "desktop") == "Closed System Monitor. Back to the main assistant."
     assert sent[-1][1]["route"] == "command"
 
 

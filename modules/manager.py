@@ -22,8 +22,11 @@ class ModuleManager:
         self._deep: dict[str, tuple[float, bool, str]] = {}   # last expensive connection check per module
         self._lock = threading.Lock()
         self.jobs: dict[str, dict] = {}
+        self.duplicates: dict[str, int] = {}      # module id -> times registered again (audit)
 
     def register(self, mod: Module) -> Module:
+        if mod.id in self.modules:
+            self.duplicates[mod.id] = self.duplicates.get(mod.id, 0) + 1
         self.modules[mod.id] = mod
         registry.agent(mod.agent, f"{mod.name} module", mod.description)
         return mod

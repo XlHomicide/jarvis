@@ -324,7 +324,7 @@ export async function command(root) {
     tasks.v.textContent = String(s.open_tasks); approvals.v.textContent = String(s.pending_approvals);
     switcher.refresh();
   }).catch(() => {}), 30000), setInterval(loadModules, 60000), setInterval(loadEngine, 60000)];
-  const stopAnim = animate(view);
+  let stopAnim = animate(view);
 
   // ---- layout
   const left = h("aside", { class: "cc-side left" },
@@ -365,8 +365,13 @@ export async function command(root) {
   paintApprovals();
   if (window.matchMedia("(min-width: 821px)").matches) input.focus();
 
-  return () => {
+  const cleanup = () => {
     offs.forEach((f) => f()); timers.forEach(clearInterval); clearTimeout(agentTimer); stopAnim();
     voice.onTranscript = null; if (voice.mode === "push") voice.close();
   };
+  // the router keeps visited tabs mounted: do not keep drawing the HUD rings while this tab is hidden
+  if (root.hidden) { stopAnim(); stopAnim = () => {}; }       // preloaded in the background: stay still until shown
+  cleanup.onHide = () => { stopAnim(); stopAnim = () => {}; };
+  cleanup.onShow = () => { stopAnim(); stopAnim = animate(view); };
+  return cleanup;
 }

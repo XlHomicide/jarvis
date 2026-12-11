@@ -3,6 +3,7 @@ import { api, bus, del, get, isDesktop, patch, post, put } from "./api.js";
 import { approveWithFaceId, faceIdCard } from "./faceid.js";
 import { googleCard } from "./google.js";
 import { $, ago, bar, bytes, card, duration, empty, fmtClock, fmtTime, form, h, modal, pill, sparkline, toast } from "./ui.js";
+import * as perf from "./perf.js";
 import * as sysctl from "./sysctl.js";
 import { network } from "./network.js";
 import { commander } from "./commander.js";
@@ -13,6 +14,7 @@ import { automation } from "./automation.js";
 import { media } from "./media.js";
 import { mobile } from "./mobile.js";
 import { voice } from "./voice.js";
+import { micControl } from "./mic.js";
 import { evolution } from "./evolution.js";
 import { modules } from "./modules.js";
 import { command } from "./command.js";
@@ -26,6 +28,16 @@ import { forensics } from "./forensics.js";
 import { threat } from "./threat.js";
 import { aidev } from "./aidev.js";
 import { research } from "./research.js";
+import { perfmon } from "./perfmon.js";
+import { downloads } from "./downloads.js";
+import { hub } from "./hub.js";
+import { city } from "./city.js";
+import { vpn } from "./vpn.js";
+import { trading } from "./trading.js";
+import { discord } from "./discord.js";
+import { terminal } from "./terminal.js";
+import { componentsTab } from "./monitor.js";
+import { voicePage as speech } from "./voicepage.js";
 
 const head = (title, sub, ...actions) => h("div", { class: "view-head" }, h("div", {}, h("h1", {}, title), sub ? h("div", { class: "sub" }, sub) : null),
   h("div", { class: "actions" }, ...actions));
@@ -125,6 +137,7 @@ async function chat(root) {
   const onDelta = (d) => {
     if (d.conversation_id !== cid) return;
     if (d.reset) { live?.remove(); live = null; return; }
+    if (!live) perf.markEnd("chat_ttft", cid);   // first text of this reply: round trip is done, client-side
     thinking.hidden = true;
     if (!live) { live = h("div", { class: "msg assistant live" }); msgs.insertBefore(live, thinking); }
     live.textContent += d.text; msgs.scrollTop = msgs.scrollHeight;
@@ -141,6 +154,7 @@ async function chat(root) {
     input.value = "";
     if (!cid) { cid = (await post("/api/conversations")).id; sessionStorage.setItem("jarvis_cid", cid); }
     thinking.hidden = false; msgs.scrollTop = msgs.scrollHeight;
+    perf.markStart("chat_ttft", cid);
     try {
       const speak = viaVoice || speakToggle.checked;
       const speechId = speak ? voice.beginSpeech() : null;
@@ -185,7 +199,10 @@ async function chat(root) {
         btn("■ Stop speaking", () => voice.interrupt(), "sm")),
       msgs, h("div", { class: "composer" }, mic, input, btn("Send", () => send(input.value), "primary")))));
   renderList(convs); await load(); input.focus();
-  return () => { offs.forEach((f) => f()); voice.onTranscript = null; if (voice.mode === "push") voice.close(); };
+  const cleanup = () => { offs.forEach((f) => f()); voice.onTranscript = null; if (voice.mode === "push") voice.close(); };
+  // leaving this tab (not closing it – it stays mounted for an instant return): stop the mic, keep everything else
+  cleanup.onHide = () => { if (voice.mode === "push") voice.close(); };
+  return cleanup;
 }
 
 // =================================================================== APPROVALS
@@ -376,7 +393,7 @@ async function files(root) {
 async function system(root) {
   let tab = (location.hash.split("?tab=")[1]) || "monitor"; const body = h("div");
   let gen = 0;                                          // live tabs stop refreshing when the tab or page changes
-  const tabs = h("div", { class: "tabs" }, [["monitor", "Monitor"], ["processes", "Processes"], ["services", "Services"], ["alerts", "Alerts"], ["apps", "Applications"], ["docker", "Docker"], ["terminal", "Command"], ["jobs", "Background jobs"]].map(([t, l]) => h("button", { "data-t": t, onclick: () => { tab = t; render(); } }, l)));
+  const tabs = h("div", { class: "tabs" }, [["monitor", "Monitor"], ["processes", "Processes"], ["services", "Services"], ["alerts", "Alerts"], ["apps", "Applications"], ["docker", "Docker"], ["components", "JARVIS components"], ["jobs", "Background jobs"]].map(([t, l]) => h("button", { "data-t": t, onclick: () => { tab = t; render(); } }, l)));
   async function render() {
     tabs.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.t === tab));
     const my = ++gen, alive = () => my === gen && document.body.contains(body);
@@ -401,23 +418,19 @@ async function system(root) {
         h("div", { style: { height: "16px" } }),
         h("div", { class: "grid g2" }, card("Images", h("div", { class: "list" }, d.images.map((i) => h("div", { class: "item" }, h("div", { class: "grow title" }, `${i.Repository}:${i.Tag}`), h("span", { class: "mono" }, i.Size))))),
           card("Volumes", h("div", { class: "list" }, d.volumes.map((v) => h("div", { class: "item" }, h("div", { class: "grow title mono" }, v.Name)))))));
-    } else if (tab === "terminal") {
-      const inp = h("input", { class: "input mono", placeholder: "e.g. df -h   (read-only commands run instantly; others need approval)" });
-      const out = h("pre", { class: "out" }, "");
-      const go = async () => { const r = await tool("run_command", { command: inp.value });
-        out.textContent = r.ok ? `$ ${r.result.command}\n${r.result.stdout}${r.result.stderr ? "\n" + r.result.stderr : ""}\n[exit ${r.result.exit_code}]` : (r.message || r.error); };
-      inp.addEventListener("keydown", (e) => e.key === "Enter" && go());
-      const bg = async () => { const r = await tool("run_background", { command: inp.value });
-        out.textContent = r.ok ? `Started background job #${r.result.job_id} – see Background jobs; you'll be notified when it finishes.` : (r.message || r.error); };
-      set(body, card("Controlled command execution", h("div", { class: "col" }, h("div", { class: "row wrap" }, inp, btn("Run", go, "primary"), btn("Run in background", bg), isDesktop ? btn("Open terminal", () => tool("open_terminal")) : null),
-        h("div", { class: "muted", style: { fontSize: "12px" } }, "Read-only commands run at once. Changes need your approval; sudo / system changes are approved on the desktop or with Face ID on the iPhone."), out)));
+    } else if (tab === "components") {
+      await componentsTab(body, alive);
     } else if (tab === "jobs") {
       const list = await get("/api/jobs");
       const detail = h("pre", { class: "out", style: { maxHeight: "420px", overflow: "auto", whiteSpace: "pre-wrap" } }, "Select a job to see its output.");
       let shownJob = null;
       const show = async (id) => { shownJob = id; const j = await get(`/api/jobs/${id}?lines=300`);
         detail.textContent = `$ ${j.command}\n(cwd ${j.cwd})\n\n${j.output_tail || "(no output yet)"}\n\n[${j.status}${j.exit_code !== null ? ` · exit ${j.exit_code}` : ""}]`; detail.scrollTop = detail.scrollHeight; };
+      const startBox = h("input", { class: "input mono", placeholder: "Start a long-running command in the background, e.g. npm run build   (interactive work: Kali Terminal)" });
+      const startJob = async () => { const r = await tool("run_background", { command: startBox.value }); if (r.ok) { startBox.value = ""; toast({ title: `Background job #${r.result.job_id} started` }); render(); } };
+      startBox.addEventListener("keydown", (e) => e.key === "Enter" && startJob());
       set(body, card("Background jobs", h("div", { class: "col" },
+        h("div", { class: "row wrap" }, startBox, btn("Start", startJob, "primary")),
         list.length ? h("table", { class: "table" }, h("tr", {}, ["#", "Command", "Status", "Started", ""].map((x) => h("th", {}, x))),
           list.map((j) => h("tr", {}, h("td", {}, j.id), h("td", { class: "mono" }, j.command.slice(0, 70)),
             h("td", {}, pill(j.status === "finished" ? (j.exit_code === 0 ? "done" : `failed (${j.exit_code ?? "killed"})`) : j.status, j.status === "running" ? "warn" : j.exit_code === 0 ? "ok" : "err")),
@@ -453,6 +466,24 @@ async function diagnostics(root) {
 // =================================================================== AGENTS
 async function agents(root) {
   const [list, runs, ops] = await Promise.all([get("/api/agents"), get("/api/agents/runs"), get("/api/operations?limit=60")]);
+  const errRow = (o) => {
+    const failed = ["error", "failed", "refused"].includes(o.status);
+    const row = h("tr", { style: failed ? { cursor: "pointer" } : null, onclick: failed ? () => showError(o) : null },
+      h("td", { class: "mono" }, o.action), h("td", {}, pill(o.status, o.status === "ok" ? "ok" : o.status === "refused" || o.status === "error" ? "err" : "warn")),
+      h("td", { class: "muted" }, o.source), h("td", { class: "muted" }, ago(o.created_at)),
+      h("td", {}, failed ? "▸ details" : ""));
+    return row;
+  };
+  function showError(o) {
+    const e = o.explanation || {};
+    modal(`${o.action} – ${o.status}`, h("div", { class: "col" },
+      h("div", {}, h("b", {}, "What failed: "), o.action, " (", o.agent, " agent)"),
+      h("div", {}, h("b", {}, "Requested by: "), `${o.actor} via ${o.source}`, " · ", fmtTime(o.created_at)),
+      e.likely_cause ? h("div", {}, h("b", {}, "Likely cause: "), e.likely_cause) : null,
+      e.suggestion ? h("div", {}, h("b", {}, "What to do: "), e.suggestion) : null,
+      e.retry_safe !== null && e.retry_safe !== undefined ? pill(e.retry_safe ? "Safe to retry" : "Check before retrying", e.retry_safe ? "ok" : "warn") : null,
+      h("div", {}, h("b", {}, "Actual error:")), h("pre", { class: "out", style: { maxHeight: "260px", overflow: "auto" } }, e.raw || o.result || "(no further detail recorded)")), []);
+  }
   root.append(head("Agents", "Specialist agents coordinated by the central orchestrator", btn("Evolution Centre →", () => location.hash = "#/evolution")),
     h("div", { class: "grid g3" }, list.map((a) => card(a.name, h("div", { class: "col" }, h("div", { class: "muted" }, a.description),
       h("div", { class: "row wrap" }, pill(`${a.tools.length} tools`), pill(`${a.stats.runs || 0} runs / 24h`, "info"), a.stats.errors ? pill(`${a.stats.errors} errors`, "err") : null,
@@ -461,7 +492,9 @@ async function agents(root) {
       h("span", { class: "dot ok" })))),
     h("div", { class: "grid g2", style: { marginTop: "16px" } },
       card("Recent agent runs", h("table", { class: "table" }, runs.slice(0, 25).map((r) => h("tr", {}, h("td", {}, r.agent), h("td", { class: "mono" }, r.tool), h("td", {}, pill(r.status, r.status === "ok" ? "ok" : "err")), h("td", { class: "muted" }, `${r.duration_ms}ms`), h("td", { class: "muted" }, ago(r.created_at)))))),
-      card("Audit log", h("table", { class: "table" }, ops.slice(0, 25).map((o) => h("tr", {}, h("td", { class: "mono" }, o.action), h("td", {}, pill(o.status, o.status === "ok" ? "ok" : o.status === "refused" || o.status === "error" ? "err" : "warn")), h("td", { class: "muted" }, o.source), h("td", { class: "muted" }, ago(o.created_at))))))));
+      card("Audit log", h("div", { class: "col" },
+        h("div", { class: "muted", style: { fontSize: "12px" } }, "Click a failed/refused row for the full error, likely cause, suggested fix and whether a retry is safe."),
+        h("table", { class: "table" }, ops.slice(0, 25).map(errRow))))));
 }
 
 // =================================================================== MEMORY
@@ -586,12 +619,17 @@ async function settings(root) {
     const spkSel = h("select", { class: "input", onchange: (e) => voice.setSpeaker(e.target.value) }, h("option", { value: "" }, "Default speaker"), devs.outputs.map((d) => h("option", { value: d.deviceId, selected: d.deviceId === voice.outputId }, d.label || "Speaker")));
     const sens = h("input", { type: "range", min: "0.005", max: "0.12", step: "0.005", value: voice.threshold, oninput: (e) => voice.setThreshold(+e.target.value) });
     const auto = h("input", { type: "checkbox", checked: localStorage.getItem("jarvis_autoplay") !== "0", onchange: (e) => localStorage.setItem("jarvis_autoplay", e.target.checked ? "1" : "0") });
+    const volLabel = h("span", {}, `${Math.round((p.voice_volume ?? 1) * 100)}%`);
+    const vol = h("input", { type: "range", min: "0", max: "1", step: "0.05", value: p.voice_volume ?? 1,
+      oninput: (e) => { volLabel.textContent = `${Math.round(e.target.value * 100)}%`; voice.setVolume(+e.target.value); } });
     set(voiceCard, card("Voice", h("div", { class: "col" },
       h("div", { class: "row wrap" }, pill(st.tts ? `Kokoro voice ${st.voice}` : "Kokoro voice not operational", st.tts ? "ok" : "err"),
         pill(st.fish_asr ? "Fish Audio speech recognition" : "Fish Audio recognition not configured", st.fish_asr ? "ok" : "warn"),
         st.stt_fallback_openai ? pill("OpenAI transcription fallback", "info") : null),
+      h("b", {}, "Microphone access"), micControl(),
       h("label", { class: "field" }, "Microphone", micSel), h("label", { class: "field" }, "Speaker", spkSel), h("label", { class: "field" }, "Voice detection sensitivity (lower = more sensitive)", sens),
       h("label", { class: "switch" }, auto, "Play spoken alerts/briefings on this device"),
+      h("label", { class: "field" }, "Volume ", volLabel, vol),
       field("voice_speed", "Speech speed (0.5–2.0)", "number"), field("voice_buffer_s", "Speech buffer, seconds (0 = start at once; raise it if speech pauses between sentences)", "number"), field("continuous_conversation", "Continuous conversation", "checkbox"),
       btn("Test voice", () => voice.say("Good day. All systems are operational."), "sm"))));
     prefs.append(voiceCard, engineCard);
@@ -647,7 +685,59 @@ async function settings(root) {
   fid.style.marginTop = "16px";
   const goo = await googleCard();
   goo.style.marginTop = "16px";
-  root.append(head("Settings", "", btn("Save preferences", save, "primary")), prefs, serious, ai, usage, fid, goo, h("div", { class: "grid g2", style: { marginTop: "16px" } }, secrets, pw));
+  const ccp = ccPrefsCard(p);
+  ccp.style.marginTop = "16px";
+  const auton = await autonomyCard(isDesktop);
+  auton.style.marginTop = "16px";
+  root.append(head("Settings", "", btn("Save preferences", save, "primary")), prefs, auton, ccp, serious, ai, usage, fid, goo, h("div", { class: "grid g2", style: { marginTop: "16px" } }, secrets, pw));
 }
 
-export const views = { dashboard, chat, approvals, tasks, calendar, briefing, files, system, network, devstudio, security, database, automation, media, mobile, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution, modules, command, sideapps, cyber, osint, github, registry, forensics, threat, aidev, research };
+// Execution preferences ("autonomous execution"): the owner can pre-approve specific, non-destructive command
+// categories (e.g. "git push", "npm install") so JARVIS runs them without a prompt every time – local desktop
+// only; forbidden patterns, sudo and shell-metacharacter commands are never affected (security/autonomy.py).
+async function autonomyCard(desktop) {
+  const box = h("div", { class: "col" });
+  async function load() {
+    const cats = await get("/api/execution-preferences").catch(() => []);
+    const n = cats.filter((c) => c.auto_approved).length;
+    set(box,
+      h("div", { class: "row wrap" }, pill(n ? `${n} auto-approved` : "Fully manual – every change needs approval", n ? "ok" : ""),
+        h("span", { class: "muted" }, "Applies on this desktop only; sudo, destructive commands and shell operators always need approval regardless.")),
+      desktop ? h("div", { class: "row wrap" }, btn("Enable Development preset", async () => { if (await run(() => post("/api/execution-preferences/preset", { preset: "development", enabled: true }), "Development preset enabled")) load(); }, "sm primary"),
+        btn("Disable preset", async () => { if (await run(() => post("/api/execution-preferences/preset", { preset: "development", enabled: false }), "Preset disabled")) load(); }, "sm"),
+        h("span", { class: "muted" }, "Development = npm install/ci/run, pip install, git commit/pull/checkout/stash/branch/merge. Never git push, reset, clean, sudo, deletes or redirects.")) : null,
+      !desktop ? h("div", { class: "muted" }, "Change these from the desktop app.") :
+      h("div", { class: "grid g2" }, cats.map((c) => h("label", { class: "row", style: { gap: "8px" } },
+        h("input", { type: "checkbox", checked: c.auto_approved, disabled: !desktop, onchange: async (e) => {
+          const r = await run(() => put("/api/execution-preferences", { key: c.key, enabled: e.target.checked }));
+          if (!r) e.target.checked = !e.target.checked; load(); } }),
+        h("span", { class: "mono" }, `${c.program} ${c.subcommand}`)))));
+  }
+  await load();
+  return card("Execution preferences", h("div", { class: "col" },
+    h("div", { class: "muted" }, "Normally read-only commands always run at once, and reversible changes run at once on the desktop. "
+      + "These specific command categories are the ones that still ask every time by default – tick any you want JARVIS to run "
+      + "without asking, from now on."), box));
+}
+
+export const views = { hub, city, vpn, trading, discord, terminal, speech, dashboard, chat, approvals, tasks, calendar, briefing, files, downloads, system, network, devstudio, security, database, automation, media, mobile, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution, modules, command, sideapps, cyber, osint, github, registry, forensics, threat, aidev, research, perfmon };
+
+// Command Centre preferences: terminal, VPN, trading, Discord, RTM and appearance. Each field is saved to the real
+// preference store and is read by the feature it belongs to.
+function ccPrefsCard(p) {
+  const inp = (key, label, type = "text", extra = {}) => { const el = h("input", { class: "input", type, value: p[key] ?? "", ...extra }); el.dataset.key = key; el.dataset.type = type; return h("label", { class: "field" }, label, el); };
+  const sel = (key, label, opts) => { const el = h("select", { class: "input" }, opts.map(([v, l]) => h("option", { value: v, selected: v === p[key] }, l))); el.dataset.key = key; el.dataset.type = "text"; return h("label", { class: "field" }, label, el); };
+  const body = h("div", { class: "grid g2" },
+    h("div", { class: "col" }, h("b", {}, "Appearance & navigation"), sel("landing_page", "Start screen", [["hub", "Circular hub"], ["command", "Assistant (Command Centre)"]])),
+    h("div", { class: "col" }, h("b", {}, "Terminal"), inp("terminal_default_cwd", "Default working directory for new terminals")),
+    h("div", { class: "col" }, h("b", {}, "Downloads"), inp("downloads_dir", "Download location")),
+    h("div", { class: "col" }, h("b", {}, "Trading (paper account)"), inp("paper_starting_balance", "Virtual starting balance (applied on the next reset)", "number", { min: "1", step: "any" }), inp("paper_fee_pct", "Simulated fee per paper trade (%)", "number", { min: "0", max: "10", step: "any" })),
+    h("div", { class: "col" }, h("b", {}, "Discord bots"), sel("discord_default_language", "Default language", [["python", "Python (discord.py)"], ["javascript", "JavaScript (discord.js)"]]), inp("discord_default_prefix", "Default command prefix")),
+    h("div", { class: "col" }, h("b", {}, "VPN & RTM"), h("div", { class: "muted" }, "VPN profiles, favourites and auto-connect are managed in the ", h("a", { href: "#/vpn" }, "VPN Manager"), "; the RTM application's own settings are inside the RTM tool (", h("a", { href: "#/sideapps" }, "PS4 Tools"), ").")));
+  const save = async () => {
+    const out = {};
+    body.querySelectorAll("[data-key]").forEach((el) => { out[el.dataset.key] = el.dataset.type === "number" ? +el.value : el.value; });
+    await run(() => put("/api/settings", { preferences: out }), "Saved");
+  };
+  return card("Command Centre preferences", h("div", { class: "col" }, body, btn("Save", save, "primary")));
+}
