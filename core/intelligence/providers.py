@@ -505,6 +505,8 @@ def warm() -> None:
     """Load the AI client libraries, open the connections and fetch the model lists in the background at start-up,
     so the owner's first question does not wait for them (seconds on a USB disk). Only providers that are configured;
     listing models is a free metadata call. Failures are ignored here – they are reported when a model is used."""
+    load_user_providers()
+
     def run():
         for p in PROVIDERS.values():
             try:
@@ -574,6 +576,15 @@ def selection(conversation_id: int | None = None) -> tuple[str, str]:
         if own:
             return own
     return default_selection()
+
+
+def fallback_selection(exclude: tuple[str, str] | None = None) -> tuple[str, str] | None:
+    """The owner's fallback (provider, model) if one is set, configured and different from what is already being used."""
+    from backend.services import kv
+    spec = parse(kv.get("ai_fallback", "") or "")
+    if not spec or spec == exclude or spec[0] not in PROVIDERS:
+        return None
+    return spec if PROVIDERS[spec[0]].configured()[0] else None
 
 
 def agent_selection(agent: str) -> tuple[str, str]:

@@ -13,6 +13,14 @@ if os.environ.get("TEST_FIXED_QUOTES"):                    # UI tests only: fixe
             return {"symbol": symbol.upper(), "kind": "crypto" if symbol.upper() in ("BTC", "ETH") else "stock", "price": FIXED[symbol.upper()], "source": "TEST FIXTURE", "ts": time.time(), "stale_seconds": None}
         return _real(symbol, kind)
     trading.quote = _quote
+if os.environ.get("TEST_CITY_QUOTES"):                     # UI tests only: deterministic per-class quotes (labelled TEST FIXTURE); STOCKS deliberately have no data to test the unavailable path
+    from core import market
+    def _cq(cls):
+        uni = market.UNIVERSE[cls]
+        if cls == "stocks":
+            return [{"symbol": s, "name": n, "price": None, "error": "TEST FIXTURE: provider unavailable"} for s, n in uni]
+        return [{"symbol": s, "name": n, "price": 50000.0 if s == "BTC" else 100.0 + i, "change_pct": (1.5 if i % 2 == 0 else -0.8), "volume": 1000.0, "currency": "USD", "source": "TEST FIXTURE", "stale_seconds": None} for i, (s, n) in enumerate(uni)]
+    market.quotes = _cq
 from backend.api import app as appmod
 
 

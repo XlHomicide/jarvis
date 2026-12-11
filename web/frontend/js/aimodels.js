@@ -87,33 +87,8 @@ export async function aiCard() {
   const box = h("div", {});
   const render = async () => {
     const st = await get("/api/ai");
-    const rows = st.providers.map((p) => {
-      const test = h("button", { class: "btn sm", disabled: !p.configured }, "Test");
-      const result = h("span", { class: "muted", style: { fontSize: "12px" } });
-      test.addEventListener("click", async () => {
-        test.disabled = true; result.textContent = `asking ${p.model}…`;
-        try {
-          const r = await post("/api/ai/test", { provider: p.id, model: p.model });
-          result.replaceChildren(r.ok ? pill(`works · ${r.seconds}s · “${r.reply}”`, "ok") : pill(r.error, "err"));
-        } catch (e) { result.replaceChildren(pill(e.message, "err")); }
-        finally { test.disabled = false; }
-      });
-      const choose = h("button", { class: "btn sm", disabled: !p.configured }, "Choose model");
-      choose.addEventListener("click", async () => {
-        const pick = await chooseModel(`${p.name} model`, { providers: [p] }, { provider: p.id, model: p.model },
-          h("div", { class: "muted", style: { fontSize: "12px" } }, "Becomes the default model."));
-        if (pick) { try { await put("/api/ai/default", pick); toast({ title: "Default model", body: label(`${pick.provider}:${pick.model}`) }); render(); } catch (e) { toast({ title: "AI model", body: e.message, level: "error" }); } }
-      });
-      const isDefault = st.default.provider === p.id;   // with Auto as the default no single provider is
-      return h("div", { class: "row wrap", style: { gap: "8px", padding: "6px 0", borderBottom: "1px solid var(--line, #1c2a3a)" } },
-        h("b", { style: { minWidth: "150px" } }, p.name), pill(p.configured ? "ready" : p.status, p.configured ? "ok" : ""),
-        h("span", { class: "mono" }, p.model || "no model"), isDefault ? pill("default", "ok") : null, choose, test, result);
-    });
     const effort = h("select", { class: "input", style: { maxWidth: "160px" } }, ["low", "medium", "high"].map((e) => h("option", { value: e, selected: e === st.effort }, e)));
     effort.addEventListener("change", () => put("/api/ai/options", { effort: effort.value }).then(() => toast({ title: "Saved", body: `Claude effort: ${effort.value}` })).catch((e) => toast({ title: "AI", body: e.message, level: "error" })));
-    const url = h("input", { class: "input", value: st.custom_ai_base_url || "", placeholder: "https://openrouter.ai/api/v1 or http://127.0.0.1:1234/v1", disabled: !isDesktop });
-    const saveUrl = h("button", { class: "btn sm", disabled: !isDesktop }, "Save");
-    saveUrl.addEventListener("click", () => put("/api/ai/options", { custom_ai_base_url: url.value }).then(() => { toast({ title: "Saved", body: "Custom server address" }); render(); }).catch((e) => toast({ title: "AI", body: e.message, level: "error" })));
     const agentRows = st.agents.map((a) => {
       const spec = st.agent_models[a];
       const b = h("button", { class: "btn sm" }, spec ? label(spec) : "default model");
@@ -128,10 +103,8 @@ export async function aiCard() {
     box.replaceChildren(card("AI model", h("div", { class: "col" },
       h("div", { class: "row wrap" }, h("span", {}, "Default for new conversations:"), pill(label(st.default.provider === "auto" ? "auto" : `${st.default.provider}:${st.default.model}`), "ok"),
         st.default.provider === "auto" ? null : h("button", { class: "btn sm", onclick: async () => { await put("/api/ai/default", { provider: "auto", model: "auto" }); toast({ title: "Default model", body: "Auto – best model per task" }); render(); } }, "Use Auto")),
-      h("div", { class: "muted", style: { fontSize: "12px" } }, "Switch a single conversation from the model button above the conversation – its history is kept. A model you pick yourself is never changed: if it fails, JARVIS tells you what failed. Auto (opt-in) picks per task, shows why on each reply, and moves to the next model if one fails. API keys: Settings → API keys (desktop)."),
-      ...rows,
+      h("div", { class: "muted", style: { fontSize: "12px" } }, "Switch a single conversation from the model button above the conversation – its history is kept. A model you pick yourself is never changed: if it fails, JARVIS tells you what failed. Auto (opt-in) picks per task, shows why on each reply, and moves to the next model if one fails. Keys, providers, primary and fallback: AI Providers above."),
       h("label", { class: "field" }, "Claude thinking effort (low = fastest replies)", effort),
-      h("label", { class: "field" }, "Custom OpenAI-compatible server (desktop only)", h("div", { class: "row" }, url, saveUrl)),
       h("details", {}, h("summary", {}, "Models for specialist agents and background work"),
         h("div", { class: "col", style: { marginTop: "8px" } }, h("div", { class: "muted", style: { fontSize: "12px" } },
           "Agents delegated to by JARVIS, and background work (briefings, summaries), can use their own model. Self-development and speech recognition stay on OpenAI."), ...agentRows)))));

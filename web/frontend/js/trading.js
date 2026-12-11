@@ -5,6 +5,7 @@ import { api, get, isDesktop, post } from "./api.js";
 import { card, empty, form, h, modal, pill, toast } from "./ui.js";
 import { lifecycle } from "./lifecycle.js";
 import { paperGame } from "./tradinggame.js";
+import { tradingCity } from "./tradingcity.js";
 
 const btn = (label, onclick, cls = "") => h("button", { class: `btn ${cls}`, onclick }, label);
 const set = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
@@ -24,19 +25,24 @@ async function call(fn, ok) {
 }
 
 export async function trading(root) {
-  let tab = sessionStorage.getItem("jarvis_trade_tab") || "paper";
+  let tab = sessionStorage.getItem("jarvis_trade_tab") || "city";
   const tabs = h("div", { class: "tabs" }), body = h("div", { class: "col" });
   const mk = (id, label) => h("button", { class: `tab ${tab === id ? "active" : ""}`, onclick: () => { tab = id; sessionStorage.setItem("jarvis_trade_tab", id); render(); } }, label);
 
   async function render() {
-    set(tabs, mk("paper", "Paper trading (virtual money)"), mk("real", "Real trading (broker accounts)"));
+    set(tabs, mk("city", "Trading City"), mk("paper", "Paper trading (virtual money)"), mk("real", "Real trading (broker accounts)"));
     if (tab !== "paper") { game?.destroy(); game = null; }
+    if (tab !== "city") { cityView?.destroy(); cityView = null; }
     set(body, empty("Loading…"));
-    try { await (tab === "paper" ? paper() : real()); } catch (e) { set(body, card(null, h("div", { class: "banner err" }, e.message))); }
+    try { await (tab === "city" ? city() : tab === "paper" ? paper() : real()); } catch (e) { set(body, card(null, h("div", { class: "banner err" }, e.message))); }
   }
 
   // ------------------------------------------------------------------ PAPER (the game floor lives in tradinggame.js)
-  let game = null;
+  let game = null, cityView = null;
+  async function city() {
+    cityView?.destroy(); const box = h("div", { class: "col" }); set(body, box);
+    cityView = await tradingCity(box, { openTab: (t) => { tab = t; sessionStorage.setItem("jarvis_trade_tab", t); render(); }, reload: () => render() });
+  }
   async function paper() {
     game?.destroy(); const box = h("div", { class: "col" }); set(body, box);
     game = await paperGame(box);
@@ -97,5 +103,5 @@ export async function trading(root) {
 
   root.append(h("div", { class: "view-head" }, h("div", {}, h("h1", {}, "Trading Centre"), h("div", { class: "sub" }, "Paper trading and real broker trading are completely separate – balances are never mixed."))), tabs, body);
   await render();
-  return lifecycle(() => { game?.destroy(); }, { onShow: () => game?.show(), onHide: () => game?.hide() });
+  return lifecycle(() => { game?.destroy(); cityView?.destroy(); }, { onShow: () => { game?.show(); cityView?.show(); }, onHide: () => { game?.hide(); cityView?.hide(); } });
 }

@@ -42,6 +42,8 @@ WEB_DIR = ROOT_DIR / "web" / "frontend"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.migrate()
+    from core.intelligence import providers as _pv_boot
+    _pv_boot.load_user_providers()          # providers the owner added in Settings → AI Providers
     _ = settings.desktop_token, settings.jwt_secret  # create local secrets (0600) on first start
     bus.bind_loop(asyncio.get_running_loop())
     from evolution import capabilities, extensions
@@ -1171,7 +1173,9 @@ def backup_now(p: Principal = Auth):
 # ------------------------------------------------------------------ settings & usage
 @app.get("/api/settings")
 def settings_get(p: Principal = Auth):
-    keys = {k: {"configured": v, "masked": mask(config.get(k)) if v else ""}
+    from core import credentials as _cred
+    ai_key_names = set(_cred.BUILTIN_KEYS.values())          # provider keys: only a ••••last4 hint, managed in Settings → AI Providers
+    keys = {k: {"configured": v, "masked": (("••••" + config.get(k)[-4:]) if len(config.get(k)) >= 8 else "••••") if (v and k in ai_key_names) else (mask(config.get(k)) if v else "")}
             for k, v in secret_store.configured().items()}
     return {"preferences": kv.all_settings(), "secrets": keys,
             "server": {"host": settings.host, "port": settings.port, "public_url": settings.public_base_url,
@@ -1312,6 +1316,8 @@ from backend.api.privacy_routes import router as privacy_router  # noqa: E402
 app.include_router(privacy_router)
 from backend.api.city_routes import router as city_router  # noqa: E402
 app.include_router(city_router)
+from backend.api.provider_routes import router as provider_router  # noqa: E402
+app.include_router(provider_router)
 from backend.api.trading_routes import router as trading_router  # noqa: E402
 app.include_router(trading_router)
 from backend.api.discord_routes import router as discord_router  # noqa: E402

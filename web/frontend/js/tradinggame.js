@@ -2,6 +2,7 @@
 // challenges come from the backend, computed from the real paper-order history. Nothing on this screen is made up.
 import { get, isDesktop, post, put, del } from "./api.js";
 import { card, empty, form, h, modal, pill, toast } from "./ui.js";
+import { donut, lineChart } from "./charts.js";
 import { lifecycle, poller } from "./lifecycle.js";
 
 const REDUCED = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -12,20 +13,20 @@ const pct = (n) => (n == null ? "–" : `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`);
 const cls = (n) => (n > 0 ? "up" : n < 0 ? "down" : "");
 const AI = { first_trade: "①", ten_trades: "⑩", fifty_trades: "50", first_profit: "＄", streak3: "🔥", diversified: "◈", crypto: "₿", big_win: "★", up_10: "+10", risk_manager: "⛨", hodler: "◆" };
 
-function lineChart(canvas, pts, color = "#38d6ff") {
-  const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth || 400, hh = canvas.clientHeight || 160;
-  canvas.width = w * dpr; canvas.height = hh * dpr; const c = canvas.getContext("2d"); c.scale(dpr, dpr); c.clearRect(0, 0, w, hh);
-  if (pts.length < 2) { c.fillStyle = "#7f93b0"; c.font = "12px sans-serif"; c.fillText("No real price data to chart yet", 10, 20); return; }
-  const lo = Math.min(...pts), hi = Math.max(...pts), span = hi - lo || 1, x = (i) => (i / (pts.length - 1)) * (w - 8) + 4, y = (v) => hh - 16 - ((v - lo) / span) * (hh - 32);
-  const g = c.createLinearGradient(0, 0, 0, hh); g.addColorStop(0, color + "55"); g.addColorStop(1, color + "00");
-  c.beginPath(); pts.forEach((v, i) => (i ? c.lineTo(x(i), y(v)) : c.moveTo(x(i), y(v)))); c.strokeStyle = color; c.lineWidth = 2; c.stroke();
-  c.lineTo(x(pts.length - 1), hh); c.lineTo(x(0), hh); c.closePath(); c.fillStyle = g; c.fill();
-  c.fillStyle = "#7f93b0"; c.font = "10px monospace"; c.fillText(hi.toFixed(2), 4, 11); c.fillText(lo.toFixed(2), 4, hh - 4);
-}
-function donut(canvas, slices) {
-  const dpr = window.devicePixelRatio || 1, s = Math.min(canvas.clientWidth || 160, 200); canvas.width = canvas.height = s * dpr; const c = canvas.getContext("2d"); c.scale(dpr, dpr); c.clearRect(0, 0, s, s);
-  const colors = ["#38d6ff", "#2fe39b", "#ffaa28", "#a98bff", "#ff5064", "#4fa3ff", "#ffd166", "#8be9fd"]; let a = -Math.PI / 2;
-  slices.forEach((sl, i) => { const ang = (Math.max(0, sl.pct) / 100) * Math.PI * 2; c.beginPath(); c.arc(s / 2, s / 2, s / 2 - 6, a, a + ang); c.strokeStyle = sl.name === "Cash" ? "#59657a" : colors[i % colors.length]; c.lineWidth = 16; c.stroke(); a += ang; });
+// Confirm and place ONE paper (virtual-money) order. Shared by the trading floor and the Trading City dashboards.
+// Returns the filled order (with the XP/achievement progress it earned) or null if cancelled/refused – the real error is shown.
+export async function placePaperOrder(q, side, qty, kind = null) {
+  const ok = await modal(`Paper ${side}: ${qty} × ${q.symbol}`, h("div", { class: "col" }, h("div", { class: "banner ok" }, "SIMULATION – virtual money, nothing real is bought or sold."),
+    h("div", {}, `At about ${money(q.price)} each · est. ${money(q.price * qty)}${q.stale_seconds ? ` · price is ${q.stale_seconds}s old (source unavailable)` : ""}`)), [{ label: `Confirm paper ${side}` }]);
+  if (!ok) return null;
+  try {
+    const r = await post("/api/trading/paper/order", { symbol: q.symbol, side, qty, kind });
+    if (r.pending_approval) { toast({ title: "Approval requested", body: `Request #${r.approval_id}`, level: "warning" }); return null; }
+    if (r.ok === false) { toast({ title: "Order refused", body: r.error, level: "error" }, 12000); return null; }
+    const x = r.result;
+    toast({ title: `Filled (virtual): ${side} ${x.qty} ${x.symbol} @ ${money(x.price)}`, body: [x.realised_pnl != null ? `Realised ${money(x.realised_pnl)}` : "", x.game?.xp_gained ? `+${x.game.xp_gained} XP` : ""].filter(Boolean).join(" · ") });
+    return x;
+  } catch (e) { toast({ title: "Order failed", body: e.message, level: "error" }, 12000); return null; }
 }
 
 export async function paperGame(root, notify) {
@@ -125,16 +126,10 @@ export async function paperGame(root, notify) {
     set(stations, ticket, posSt, empties);
   }
   async function trade(side) {
-    const q = await getQuote(); const n = +qtyIn.value; if (!q) return; if (!(n > 0)) return toast({ title: "Enter a quantity", level: "warning" });
-    const ok = await modal(`Paper ${side}: ${n} × ${q.symbol}`, h("div", { class: "col" }, h("div", { class: "banner ok" }, "SIMULATION – virtual money, nothing real is bought or sold."), h("div", {}, `At about ${money(q.price)} each · est. ${money(q.price * n)}`)), [{ label: `Confirm paper ${side}` }]);
-    if (!ok) return;
-    try {
-      const r = await post("/api/trading/paper/order", { symbol: q.symbol, side, qty: n, kind: kindSel.value || null });
-      if (r.pending_approval) return toast({ title: "Approval requested", body: `Request #${r.approval_id}`, level: "warning" });
-      if (r.ok === false) return toast({ title: "Order refused", body: r.error, level: "error" }, 12000);
-      const x = r.result; toast({ title: `Filled (virtual): ${side} ${x.qty} ${x.symbol} @ ${money(x.price)}`, body: x.realised_pnl != null ? `Realised ${money(x.realised_pnl)}` : "" });
-      reward(x.game); await refreshAll();
-    } catch (e) { toast({ title: "Order failed", body: e.message, level: "error" }, 12000); }
+    const q = await getQuote(); const n = +qtyIn.value; if (!q) return;
+    if (!(n > 0)) return toast({ title: "Enter a quantity", level: "warning" });
+    const x = await placePaperOrder(q, side, n, kindSel.value || null);
+    if (x) { reward(x.game); await refreshAll(); }
   }
   function reward(g) {
     if (!g) return;

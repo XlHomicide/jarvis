@@ -422,6 +422,9 @@ def _run_loop(cid: int, text: str, principal: Principal, source: str, actions: l
         reason = r.reason + (" (switched model)" if r.switched else "")
     else:
         r, queue, reason = None, [(pid, m)], None
+        fb = providers.fallback_selection(exclude=(pid, m))
+        if fb:                                    # the owner explicitly configured a fallback (Settings → AI Providers)
+            queue.append(fb)
     failures: list[str] = []
 
     def setup(pid_, m_):
@@ -465,14 +468,14 @@ def _run_loop(cid: int, text: str, principal: Principal, source: str, actions: l
         try:
             content, tcs = _model_round(prov, m, messages, tools, cid, speech, native, prov.streams_tools, info.get("t0"))
         except providers.ProviderError as exc:
-            if not auto or not queue or exc.kind in ("refusal", "budget"):
+            if not queue or exc.kind in ("refusal", "budget"):       # a hand-picked model is only replaced by the owner's own fallback
                 raise
             failures.append(f"{prov.name} {m} failed ({exc.kind})")
             bus.publish("chat.delta", {"conversation_id": cid, "reset": True})
             if speech is not None:
                 speech.reset()
             pid, m = queue.pop(0)
-            reason = f"{r.reason}; {', '.join(failures)} – moved to the next model"
+            reason = f"{r.reason if r else 'your chosen model'}; {', '.join(failures)} – moved to {'the next model' if auto else 'your fallback provider'}"
             prov, sys, tools = setup(pid, m)
             native = {}
             continue

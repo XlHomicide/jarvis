@@ -105,6 +105,34 @@ def crypto_price(symbol: str) -> dict:
     return q
 
 
+def crypto_prices(symbols: list[str]) -> dict[str, dict]:
+    """One CoinGecko call for several coins (price, 24 h change, 24 h volume). Cached 30 s; on failure the last real answer is returned
+    labelled with its age. Raises if there is nothing real to show."""
+    syms = [x.upper() for x in symbols]
+    key = "BATCH:" + ",".join(sorted(syms))
+    hit = _CRYPTO_CACHE.get(key)
+    if hit and time.time() - hit[0] < QUOTE_TTL:
+        return hit[1]
+    ids = {CRYPTO_IDS.get(x, x.lower()): x for x in syms}
+    try:
+        r = httpx.get("https://api.coingecko.com/api/v3/simple/price", headers=UA, timeout=15,
+                      params={"ids": ",".join(ids), "vs_currencies": "usd", "include_24hr_change": "true", "include_24hr_vol": "true"})
+        r.raise_for_status()
+        data = r.json()
+    except (httpx.HTTPError, ValueError):
+        if hit:
+            return {k: {**v, "stale_seconds": int(time.time() - hit[0])} for k, v in hit[1].items()}
+        raise
+    out = {}
+    for cid, sym in ids.items():
+        d = data.get(cid)
+        if d and d.get("usd"):
+            out[sym] = {"symbol": sym, "kind": "crypto", "price": d["usd"], "change_pct": round(d.get("usd_24h_change") or 0, 2),
+                        "volume": d.get("usd_24h_vol"), "currency": "USD", "source": "coingecko.com", "ts": time.time()}
+    _CRYPTO_CACHE[key] = (time.time(), out)
+    return out
+
+
 def _crypto_fetch(symbol: str) -> dict:
     cid = CRYPTO_IDS.get(symbol.upper(), symbol.lower())
     r = httpx.get("https://api.coingecko.com/api/v3/simple/price", headers=UA, timeout=15,
@@ -122,7 +150,7 @@ BROWSER_UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 
 
 
 _CHART_CACHE: dict[tuple, tuple[float, dict]] = {}
-QUOTE_TTL, HISTORY_TTL = 30, 600
+QUOTE_TTL, HISTORY_TTL = 90, 600          # Yahoo throttles scripted clients hard: reuse answers for 90 s
 
 
 def yahoo_chart(symbol: str, range_: str = "5d", interval: str = "1d") -> dict:
@@ -144,16 +172,48 @@ def yahoo_chart(symbol: str, range_: str = "5d", interval: str = "1d") -> dict:
     return res
 
 
+class UpstreamBlocked(httpx.TransportError):
+    """The provider is rate-limiting us; we are deliberately not asking again yet (hammering extends the block)."""
+
+
+_YAHOO_BLOCK_UNTIL = 0.0
+
+
+def yahoo_blocked_until() -> float:
+    return _YAHOO_BLOCK_UNTIL if _YAHOO_BLOCK_UNTIL > time.time() else 0.0
+
+
 def _yahoo_fetch(symbol: str, range_: str, interval: str) -> dict:
+    global _YAHOO_BLOCK_UNTIL
+    if _YAHOO_BLOCK_UNTIL > time.time():
+        raise UpstreamBlocked(f"Yahoo Finance is rate-limiting this connection; JARVIS will not ask again until {time.strftime('%H:%M', time.localtime(_YAHOO_BLOCK_UNTIL))}")
     r = httpx.get(YAHOO.format(sym=symbol.upper().replace("^", "%5E")), params={"range": range_, "interval": interval},
                   headers=BROWSER_UA, timeout=15)
     if r.status_code == 404:
         raise ValueError(f"No quote for '{symbol}'")
+    if r.status_code == 429:
+        wait = int(r.headers.get("retry-after", "0") or 0) or 600
+        _YAHOO_BLOCK_UNTIL = time.time() + min(max(wait, 60), 3600)
+        raise UpstreamBlocked(f"Yahoo Finance answered 429 (too many requests); backing off until {time.strftime('%H:%M', time.localtime(_YAHOO_BLOCK_UNTIL))}")
     r.raise_for_status()
     d = r.json().get("chart", {})
     if d.get("error") or not d.get("result"):
         raise ValueError(f"No quote for '{symbol}': {(d.get('error') or {}).get('description', 'no data')}")
     return d["result"][0]
+
+
+def finnhub_quote(symbol: str) -> dict:
+    """Real-time US stock quote from Finnhub – only when the owner has saved a free Finnhub API key (Trading City → Data sources)."""
+    key = config.get("finnhub_api_key")
+    if not key:
+        raise ValueError("no Finnhub API key saved")
+    r = httpx.get("https://finnhub.io/api/v1/quote", params={"symbol": symbol.upper(), "token": key}, timeout=10)
+    r.raise_for_status()
+    d = r.json()
+    if not d.get("c"):
+        raise ValueError(f"Finnhub has no quote for '{symbol}'")
+    return {"symbol": symbol.upper(), "kind": "stock", "price": float(d["c"]), "previous_close": d.get("pc"), "change_pct": round(d["dp"], 2) if d.get("dp") is not None else None,
+            "high": d.get("h"), "low": d.get("l"), "volume": None, "currency": "USD", "source": "finnhub.io", "ts": float(d.get("t") or time.time())}
 
 
 def stock_price(symbol: str) -> dict:
@@ -167,7 +227,7 @@ def stock_price(symbol: str) -> dict:
     t = m.get("regularMarketTime")
     stale = res.get("_stale_seconds")
     return {"symbol": symbol.upper(), "kind": "stock", "price": float(px), "open": None, "stale_seconds": stale, "high": m.get("regularMarketDayHigh"),
-            "low": m.get("regularMarketDayLow"), "previous_close": prev, "currency": m.get("currency"),
+            "low": m.get("regularMarketDayLow"), "previous_close": prev, "currency": m.get("currency"), "volume": m.get("regularMarketVolume"),
             "change_pct": round((px - prev) / prev * 100, 2) if prev else None,
             "date": time.strftime("%Y-%m-%d", time.gmtime(t)) if t else None, "time": time.strftime("%H:%M:%S", time.gmtime(t)) if t else None,
             "source": "finance.yahoo.com", "ts": time.time() - (stale or 0)}

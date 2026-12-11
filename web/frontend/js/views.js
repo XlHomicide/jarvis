@@ -15,6 +15,7 @@ import { media } from "./media.js";
 import { mobile } from "./mobile.js";
 import { voice } from "./voice.js";
 import { micControl } from "./mic.js";
+import { providersCard } from "./providers.js";
 import { evolution } from "./evolution.js";
 import { modules } from "./modules.js";
 import { command } from "./command.js";
@@ -668,13 +669,15 @@ async function settings(root) {
   renderEngine();
   // secrets (desktop only)
   const secretInputs = {};
-  const labels = { openai_api_key: "OpenAI API key", openai_model: "OpenAI model", anthropic_api_key: "Anthropic API key (Claude)", gemini_api_key: "Google Gemini API key", custom_ai_api_key: "Custom AI server key (optional)", fish_api_key: "Fish Audio API key (speech recognition)", twilio_account_sid: "Twilio Account SID", twilio_auth_token: "Twilio Auth Token", twilio_from_number: "Twilio phone number", owner_phone_number: "Your phone number", imap_host: "IMAP host", imap_user: "IMAP user", imap_password: "IMAP password" };
-  const secrets = card("API keys & integrations (encrypted, never leave this computer)", isDesktop ? h("div", { class: "col" },
+  const labels = { fish_api_key: "Fish Audio API key (speech recognition)", twilio_account_sid: "Twilio Account SID", twilio_auth_token: "Twilio Auth Token", twilio_from_number: "Twilio phone number", owner_phone_number: "Your phone number", imap_host: "IMAP host", imap_user: "IMAP user", imap_password: "IMAP password" };
+  const secrets = card("Other keys & integrations (speech, phone, email – AI provider keys are in AI Providers)", isDesktop ? h("div", { class: "col" },
     Object.entries(labels).map(([k, l]) => { const inp = h("input", { class: "input", type: k.includes("key") || k.includes("token") || k.includes("password") ? "password" : "text", placeholder: s.secrets[k]?.configured ? `configured (${s.secrets[k].masked})` : "not set" }); secretInputs[k] = inp; return h("label", { class: "field" }, l, inp); }),
     btn("Save keys", async () => { const out = {}; for (const [k, el] of Object.entries(secretInputs)) if (el.value) out[k] = el.value; await run(() => put("/api/settings/secrets", { secrets: out }), "Keys saved"); }, "primary"))
     : h("div", { class: "muted" }, "For security, API keys can only be changed from the desktop app on the JARVIS computer."));
   const pw = card("Account", h("div", { class: "col" }, btn("Change password", async () => { const v = await form("Change password", [{ name: "current", label: "Current password", type: "password" }, { name: "new", label: "New password (10+ chars)", type: "password" }]); if (v) await run(() => post("/api/auth/password", v), "Password changed"); }, "sm"),
     h("div", { class: "muted mono" }, `Server ${s.server.host}:${s.server.port} · data ${s.server.data_dir} · v${s.server.version}`)));
+  const provs = await providersCard();
+  provs.style.marginTop = "16px";
   const ai = await aiCard();
   ai.style.marginTop = "16px";
   const serious = await seriousCard();
@@ -689,7 +692,7 @@ async function settings(root) {
   ccp.style.marginTop = "16px";
   const auton = await autonomyCard(isDesktop);
   auton.style.marginTop = "16px";
-  root.append(head("Settings", "", btn("Save preferences", save, "primary")), prefs, auton, ccp, serious, ai, usage, fid, goo, h("div", { class: "grid g2", style: { marginTop: "16px" } }, secrets, pw));
+  root.append(head("Settings", "", btn("Save preferences", save, "primary")), prefs, auton, ccp, serious, provs, ai, usage, fid, goo, h("div", { class: "grid g2", style: { marginTop: "16px" } }, secrets, pw));
 }
 
 // Execution preferences ("autonomous execution"): the owner can pre-approve specific, non-destructive command

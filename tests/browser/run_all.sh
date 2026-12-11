@@ -15,5 +15,6 @@ stop_server() { kill "$(cat "$SANDBOX/pid")" 2>/dev/null; sleep 1; }
 run() { echo "=== $1"; TOKEN="$(find "$SANDBOX" -name desktop.token | head -1 | xargs cat)" node "tests/browser/$1.mjs" || fail=1; }
 start_server "CITY_JOB_DELAY=26"; run city; stop_server
 start_server "TEST_FIXED_QUOTES=1 CITY_JOB_DELAY=99999"; run game; stop_server
+start_server "TEST_FIXED_QUOTES=1 TEST_CITY_QUOTES=1 CITY_JOB_DELAY=99999"; run tradingcity; stop_server
 start_server "CITY_JOB_DELAY=99999"; for s in mic nav scroll vpnterm; do run $s; done; stop_server
 exit $fail

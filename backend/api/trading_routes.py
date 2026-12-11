@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from backend.api.app import local_only, principal
-from core import trading, trading_game
+from core import market, trading, trading_game
 from core.orchestration.registry import registry
 from security.auth import Principal
 from security.policy import audit
@@ -134,6 +134,38 @@ def watchlist_add(body: WatchIn, p: Principal = Auth):
 def watchlist_del(symbol: str, p: Principal = Auth):
     from backend.integrations import info
     return {"removed": info.unwatch(symbol)}
+
+
+# ------------------------------------------------------------ Trading City (market intelligence, all from real providers)
+@router.get("/city")
+async def city_snapshot(fresh: bool = False, p: Principal = Auth):
+    return await asyncio.to_thread(market.snapshot, fresh)
+
+
+@router.get("/analysis")
+async def city_analysis(symbol: str, kind: str | None = None, p: Principal = Auth):
+    try:
+        return await asyncio.to_thread(market.analysis, symbol, kind)
+    except trading.TradingError as exc:
+        raise HTTPException(502, str(exc))
+
+
+@router.get("/signals")
+async def city_signals(fresh: bool = False, p: Principal = Auth):
+    sigs, problems = await asyncio.to_thread(market.signals, fresh)
+    return {"signals": sigs, "problems": problems, "disclaimer": "Technical-indicator observations computed from real price history. Not financial advice."}
+
+
+class AskIn(BaseModel):
+    question: str
+
+
+@router.post("/avatar/ask")
+async def avatar_ask(body: AskIn, p: Principal = Auth):
+    try:
+        return await asyncio.to_thread(market.ask, body.question)
+    except trading.TradingError as exc:
+        raise HTTPException(400, str(exc))
 
 
 # ------------------------------------------------------------ real (broker)
