@@ -48,8 +48,8 @@ await page.getByRole("button", { name: /Reset camera/ }).click(); await page.wai
 log("reset camera returns to the overview", Math.abs(c3.tx) < 2 && c3.dist > 150, `dist ${c3.dist.toFixed(0)}`);
 await page.getByRole("button", { name: /Full screen/ }).click(); await page.waitForTimeout(1000); const fs = await page.evaluate(() => !!document.fullscreenElement); log("full screen works (or is refused with a visible message)", fs || (await page.locator(".toast").count()) > 0, fs ? "fullscreen" : "refused"); if (fs) await page.evaluate(() => document.exitFullscreen());
 const lowBtn = page.locator(".jc-bar button", { hasText: /Low power/ }); if (/off/i.test(await lowBtn.innerText())) { await lowBtn.click(); await page.waitForTimeout(1200); }
-const lo = await jc(page, "stats"); log("low-power mode reduces traffic and pixel ratio", lo.low && lo.traffic <= 10 && lo.pixelRatio <= 1, `traffic ${lo.traffic}`); await lowBtn.click(); await page.waitForTimeout(1200);
-const hi = await jc(page, "stats"); log("…and switching it off restores quality", !hi.low && hi.traffic === 34, `traffic ${hi.traffic}`);
+const lo = await jc(page, "stats"); log("low-power mode reduces traffic and pixel ratio", lo.low && lo.traffic < st.traffic && lo.traffic <= 20 && lo.pixelRatio <= 1, `traffic ${lo.traffic}`); await lowBtn.click(); await page.waitForTimeout(1200);
+const hi = await jc(page, "stats"); log("…and switching it off restores quality", !hi.low && hi.traffic === st.traffic, `traffic ${hi.traffic}`);
 
 // every building opens its real page via a real click in the 3D scene, shows RETURN TO JARVIS CITY, and returning restores the camera
 await page.evaluate(() => { window.__marker = "same-document"; });

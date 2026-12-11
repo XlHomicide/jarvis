@@ -113,16 +113,16 @@ export function createSim({ districts, pos, footprints, names = {}, districtOf =
   function buildRoster(count) {
     S.npcs = []; let i = 0; const present = (id) => ids.includes(id);
     const crew = [...ids].filter((id) => BUILDING_CREW[id]); const rolesFor = (id) => Object.entries(ROLE_BUILDINGS).filter(([, b]) => b.includes(id)).map(([r]) => r);
-    for (const id of ids) { if (S.npcs.length >= count) break; const c = BUILDING_CREW[id]; if (c) S.npcs.push(mkNpc(c[1], id, c[0], i++)); else { const rs = rolesFor(id); S.npcs.push(mkNpc(rs.length ? pick(rs) : "admin", id, null, i++)); } }
+    for (const id of ids) { if (S.npcs.length >= count) break; const c = BUILDING_CREW[id]; const n = c ? mkNpc(c[1], id, c[0], i++) : mkNpc((rolesFor(id)[0] ? pick(rolesFor(id)) : "admin"), id, null, i++); n.anchor = true; S.npcs.push(n); }
     const weights = [["developer", 14], ["engineer", 14], ["researcher", 8], ["security", 12], ["admin", 9], ["trader", 8], ["analyst", 8], ["visitor", 10], ["maintenance", 7], ["aitech", 10]];
     const tw = weights.reduce((s, w) => s + w[1], 0);
     while (S.npcs.length < count) { let r = rng() * tw, role = "admin"; for (const [k, w] of weights) { r -= w; if (r <= 0) { role = k; break; } } const pool = (ROLE_BUILDINGS[role] || ids).filter(present); S.npcs.push(mkNpc(role, role === "maintenance" || role === "visitor" ? pick(ids) : pick(pool.length ? pool : ids), null, i++)); }
     S.npcs.length = Math.min(S.npcs.length, count);
-    const free = S.npcs.filter((n) => !n.buddy); for (const n of free) { if (n.buddy || n.follower || rng() > 0.4) continue; const m = free.find((o) => o !== n && !o.buddy && !o.follower && o.role === n.role && o.threshold < 1); if (m) { m.buddy = n.id; m.follower = true; n.buddy = m.id; m.work = n.work; m.workName = n.workName; m.dept = n.dept; m.threshold = n.threshold; } }
+    const free = S.npcs.filter((n) => !n.buddy && !n.anchor); for (const n of free) { if (n.buddy || n.follower || rng() > 0.55) continue; const m = free.find((o) => o !== n && !o.buddy && !o.follower && o.role === n.role); if (m) { m.buddy = n.id; m.follower = true; n.buddy = m.id; m.work = n.work; m.workName = n.workName; m.dept = n.dept; m.threshold = n.threshold; m.speed = n.speed; m.lane = n.lane + (n.lane > 0 ? -0.9 : 0.9); } }
     S.byId = Object.fromEntries(S.npcs.map((n) => [n.id, n]));
   }
   const gate = () => pick(g.gates);
-  function place(n, node, alpha = 0) { const N = g.nodes[node]; n.x = N.x + (rng() - 0.5) * 1.5; n.z = N.z + (rng() - 0.5) * 1.5; n.node = node; n.alpha = alpha; n.present = true; n.inside = false; n.path = null; n.cur = null; n.tasks = []; n.state = "walking"; S.stats.spawned++; }
+  function place(n, node, alpha = 0) { const N = g.nodes[node]; n.x = N.x + (rng() - 0.5) * 5; n.z = N.z + (rng() - 0.5) * 5; n.node = node; n.alpha = alpha; n.present = true; n.justPlaced = true; n.inside = false; n.path = null; n.cur = null; n.tasks = []; n.state = "walking"; S.stats.spawned++; }
 
   // ---- tasks / planning
   const go = (n, node, label) => { n.tasks.push({ type: "goto", node, label }); };
@@ -133,35 +133,42 @@ export function createSim({ districts, pos, footprints, names = {}, districtOf =
     if (role === "visitor") { const t = pick(ids); n.tasks.push({ type: "goto", node: g.spots[t].stand.node, label: `sightseeing near ${names[t] || t}` }, { type: "idle", dur: 6 + rng() * 10, pose: "stand", label: `admiring ${names[t] || t}` }); if (rng() < 0.45) n.tasks.push({ type: "enter", id: t, dur: 15 + rng() * 25, label: `visiting ${names[t] || t}` }); return; }
     if (role === "maintenance") { const t = pick(ids); n.tasks.push({ type: "spot", id: t, spot: "tool", dur: 14 + rng() * 22, pose: "operate", label: `repairing equipment at ${names[t] || t}` }); return; }
     if (r < 0.34) n.tasks.push({ type: "enter", id, dur: 18 + rng() * 40, label: `working inside ${n.workName}` });
-    else if (r < 0.62) n.tasks.push({ type: "spot", id, spot: pick(["desk0", "desk1"]), dur: 16 + rng() * 34, pose: "type", label: `typing at a workstation outside ${n.workName}` });
+    else if (r < 0.62) n.tasks.push({ type: "spot", want: "desk", id, spot: pick(["desk0", "desk1"]), dur: 16 + rng() * 34, pose: "type", label: `typing at a workstation outside ${n.workName}` });
     else if (r < 0.74 && (role === "engineer" || role === "aitech")) n.tasks.push({ type: "spot", id, spot: "tool", dur: 12 + rng() * 22, pose: "operate", label: `operating equipment at ${n.workName}` });
     else if (r < 0.84) n.tasks.push({ type: "spot", id, spot: "stand", dur: 10 + rng() * 18, pose: "display", label: `reviewing a display at ${n.workName}` });
     else { const t = pick(ids); n.tasks.push({ type: "goto", node: doorOf(t), label: `walking to ${names[t] || t}` }, { type: "idle", dur: 3 + rng() * 5, pose: "stand", label: `chatting near ${names[t] || t}` }); }
     if (night && rng() < 0.5) n.tasks.push({ type: "idle", dur: 8 + rng() * 10, pose: "stand", label: "taking a breather" });
   }
   function nextTask(n) {
-    if (n.follower && S.byId[n.buddy]?.present && S.byId[n.buddy].cur) { n.tasks = [{ type: "follow" }]; return; }
-    if (!n.tasks.length) planWork(n);
+    const leader = n.follower ? S.byId[n.buddy] : null;
+    if (leader?.present && !leader.inside && !n.tasks.length) {                      // a buddy does not plan its own day: it waits for its colleague and then walks the same route
+      n.tasks.push({ type: "idle", dur: 1.2, pose: "stand", label: `waiting for ${leader.name}` });
+    } else if (!n.tasks.length) {
+      planWork(n);
+      const f = !n.follower && n.buddy ? S.byId[n.buddy] : null;
+      if (f?.present && !f.inside && !f.convo && f.cur?.type !== "leave") f.tasks = n.tasks.map((t) => ({ ...t, route: t.route ? [...t.route] : t.route }));   // the pair shares destinations
+    }
     n.cur = n.tasks.shift(); n.task_t = 0; n.t = 0; n.path = null; n.wait = 0;
     const c = n.cur;
-    if (c.type === "goto") startPath(n, c.node, c.label); else if (c.type === "enter") startPath(n, doorOf(c.id), `heading to ${names[c.id] || c.id}`); else if (c.type === "spot") { const sp = g.spots[c.id]; const s = c.spot === "tool" ? sp.tool : c.spot === "stand" ? sp.stand : c.spot === "meet" ? sp.meet : sp.desks[c.spot === "desk1" ? 1 : 0]; c.target = s; startPath(n, s.node, `heading to ${names[c.id] || c.id}`); }
-    else if (c.type === "sit") startPath(n, c.node, "heading to a bench"); else if (c.type === "meet") startPath(n, c.node, c.label); else if (c.type === "leave") startPath(n, gate(), "heading home");
+    if (c.type === "goto") startPath(n, c.node, c.label); else if (c.type === "enter") startPath(n, doorOf(c.id), `heading to ${names[c.id] || c.id}`); else if (c.type === "spot") { const sp = g.spots[c.id]; const all = { desk0: sp.desks[0], desk1: sp.desks[1], stand: sp.stand, tool: sp.tool, meet: sp.meet }; let name = c.spot; if (S.occ[`${c.id}:${name}`] && S.occ[`${c.id}:${name}`] !== n.id) { name = Object.keys(all).find((k) => k !== "meet" && !S.occ[`${c.id}:${k}`]); if (!name) { n.cur = { type: "enter", id: c.id, dur: c.dur, label: `working inside ${names[c.id] || c.id}` }; startPath(n, doorOf(c.id), `heading to ${names[c.id] || c.id}`); return; } } c.spot = name; c.key = `${c.id}:${name}`; S.occ[c.key] = n.id; c.target = all[name]; c.pose = name === "tool" ? "operate" : name === "stand" ? "display" : "type"; startPath(n, c.target.node, `heading to ${names[c.id] || c.id}`); }
+    else if (c.type === "sit") { if (S.occ[`bench:${c.node}`] && S.occ[`bench:${c.node}`] !== n.id) { const free = g.benches.find((b) => !S.occ[`bench:${b.node}`]); if (!free) { n.cur = null; return; } c.node = free.node; c.ry = free.ry; } S.occ[`bench:${c.node}`] = n.id; c.key = `bench:${c.node}`; startPath(n, c.node, "heading to a bench"); } else if (c.type === "meet") startPath(n, c.node, c.label); else if (c.type === "leave") startPath(n, gate(), "heading home");
     else if (c.type === "patrol") { c.i = 0; startPath(n, c.route[0], c.label); }
-    else if (c.type === "idle" || c.type === "follow") { n.state = c.type === "follow" ? "walking" : "waiting"; n.activity = c.label || n.activity; n.pose = c.pose || "stand"; }
+    else if (c.type === "idle") { n.state = c.type === "follow" ? "walking" : "waiting"; n.activity = c.label || n.activity; n.pose = c.pose || "stand"; }
   }
-  function startPath(n, to, label) { const from = n.node != null && Math.hypot(g.nodes[n.node].x - n.x, g.nodes[n.node].z - n.z) < 2.5 ? n.node : nodeAt(n.x, n.z); const p = findPath(g, from, to) || [from, to]; n.path = p; n.seg = 0; n.t = 0; n.state = n.cur?.type === "patrol" ? "patrolling" : n.cur?.type === "leave" || n.cur?.type === "meet" ? "travelling" : "walking"; n.activity = label || n.activity; n.dest = names[g.nodes[to]?.door || g.nodes[to]?.spot] || n.cur?.label || `node ${to}`; n.pose = "walk"; }
-  function arrive(n) {
+  function startPath(n, to, label) { const from = nodeAt(n.x, n.z); const p = findPath(g, from, to) || [from, to]; n.pre = { x: n.x, z: n.z }; n.ox = 0; n.oz = 0; n.path = p; n.seg = -1; n.t = 0; n.state = n.cur?.type === "patrol" ? "patrolling" : n.cur?.type === "leave" || n.cur?.type === "meet" ? "travelling" : "walking"; n.activity = label || n.activity; n.dest = names[g.nodes[to]?.door || g.nodes[to]?.spot] || n.cur?.label || `node ${to}`; n.pose = "walk"; }
+  function arrive2(n, N) { arrive(n, N); }
+  function arrive(n, Nn) {
     const c = n.cur; if (!c) return;
-    const N = g.nodes[n.path[n.path.length - 1]]; n.node = N.i; n.path = null;
+    const N = Nn || g.nodes[n.path[n.path.length - 1]]; n.node = N.i; n.path = null;
     if (c.type === "enter") { n.inside = true; n.state = "working"; n.activity = c.label; n.pose = "stand"; n.dest = n.workName; c.left = c.dur; S.byBuilding[c.id] = (S.byBuilding[c.id] || 0) + 1; }
-    else if (c.type === "spot") { n.state = "working"; n.activity = c.label; n.pose = c.pose; n.dest = names[c.id] || c.id; n.heading = c.target.ry; n.x = c.target.x; n.z = c.target.z; c.left = c.dur; }
-    else if (c.type === "sit") { n.state = "resting"; n.activity = "resting on a bench"; n.pose = "sit"; n.heading = c.ry; c.left = c.dur; }
-    else if (c.type === "meet") { n.state = "waiting"; n.activity = c.label; n.pose = "meet"; n.heading = Math.atan2(-n.x, -n.z); c.left = c.dur; }
+    else if (c.type === "spot") { n.state = "working"; n.activity = c.label; n.pose = c.pose; n.dest = names[c.id] || c.id; n.heading = c.target.ry; n.slide = { x: c.target.x, z: c.target.z }; c.left = c.dur; }
+    else if (c.type === "sit") { const b = g.benches.find((q) => q.node === c.node); if (b) n.slide = { x: b.x, z: b.z }; n.state = "resting"; n.activity = "resting on a bench"; n.pose = "sit"; n.heading = c.ry; c.left = c.dur; }
+    else if (c.type === "meet") { n.state = "waiting"; n.activity = c.label; n.pose = "meet"; const k = (S.meetN = (S.meetN || 0) + 1), a = k * 2.399, r = 1.3 + 0.45 * Math.sqrt(k % 14); n.slide = { x: N.x + Math.cos(a) * r, z: N.z + Math.sin(a) * r }; c.left = c.dur; }
     else if (c.type === "leave") { n.present = false; n.alpha = 0; n.cur = null; n.state = "idle"; n.activity = "off site"; return; }
     else if (c.type === "patrol") { c.i++; if (c.i < c.route.length) { startPath(n, c.route[c.i], c.label); return; } n.state = "patrolling"; n.pose = "stand"; c.left = 2; }
     else { n.state = "waiting"; c.left = c.dur || 1; }
   }
-  const finish = (n) => { const c = n.cur; if (c?.type === "enter") { n.inside = false; S.byBuilding[c.id] = Math.max(0, (S.byBuilding[c.id] || 1) - 1); const d = g.doors[c.id]; n.x = d.x; n.z = d.z; n.node = d.node; } n.cur = null; n.pose = "stand"; n.path = null; };
+  const finish = (n) => { const c = n.cur; if (c?.key && S.occ[c.key] === n.id) delete S.occ[c.key]; if (c?.type === "enter") { n.inside = false; S.byBuilding[c.id] = Math.max(0, (S.byBuilding[c.id] || 1) - 1); const d = g.doors[c.id]; n.x = d.x + (rng() - 0.5) * 1.6; n.z = d.z + (rng() - 0.5) * 1.6; n.node = d.node; } n.cur = null; n.pose = "stand"; n.path = null; };
 
   // ---- conversations
   const ctxFor = (a, b) => { const bld = a.cur?.id || a.work, dn = districtOf[bld]; return { hour: S.hour, phase: phaseOf(S.hour), district: dn, building: bld, event: S.activeEvent && S.time < S.activeEvent.until ? S.activeEvent.name : null, alert: !!S.facts.alert, facts: S.facts }; };
@@ -207,7 +214,7 @@ export function createSim({ districts, pos, footprints, names = {}, districtOf =
     { h: 22, name: "Security patrol change", run: () => group((n) => n.role === "security", "plaza", 25, "night patrol briefing") },
   ];
   function fire(name, run) { S.stats.events++; S.activeEvent = { name, until: S.time + 60 }; announce(name); try { run(); } catch (e) { console.error(e); } const speaker = S.npcs.find((n) => n.present && !n.inside && n.alpha > 0.8 && !n.convo); const l = dialogue.eventLine(name); if (speaker && l && cfg.bubbles) S.bubbles.push({ npc: speaker.id, text: l, kind: "speech", start: S.time, until: S.time + 3.5 }); emit("event", name); }
-  function interrupt(n, tasks) { if (!n.present || n.inside) return; if (n.convo) endConvo(n.convo); n.tasks = tasks; n.cur = null; n.path = null; }
+  function interrupt(n, tasks) { if (!n.present || n.inside) return; if (n.convo) endConvo(n.convo); if (n.cur?.key && S.occ[n.cur.key] === n.id) delete S.occ[n.cur.key]; n.tasks = tasks; n.cur = null; n.path = null; }
   function arrivals(frac) { for (const n of S.npcs) if (!n.present && n.threshold < presence(S.hour) && rng() < frac) spawn(n); }
   function lunch(frac) { const bs = g.benches; for (const n of S.npcs) if (n.present && !n.inside && n.role !== "security" && rng() < frac) { const b = pick(bs); interrupt(n, [{ type: "sit", node: b.node, ry: b.ry, dur: 25 + rng() * 25 }]); } }
   function group(filter, where, dur, label) { const members = S.npcs.filter((n) => n.present && !n.inside && filter(n)); if (!members.length) return; const sp = where === "plaza" ? g.meetSpots.central : g.meetSpots[districtOf[members[0].work]] ?? g.meetSpots.central; for (const n of members) interrupt(n, [{ type: "meet", node: sp, dur, label }]); }
@@ -228,7 +235,7 @@ export function createSim({ districts, pos, footprints, names = {}, districtOf =
   const lightState = (si) => { const t = (S.time + si * 2.7) % LIGHT_CYCLE; return t < 7 ? "green" : t < 8 ? "amber" : t < 15 ? "red" : "amber"; };   // for cars on the spoke; pedestrians cross on red
 
   // ---- main update
-  S.byBuilding = {};
+  S.byBuilding = {}; S.occ = {};
   function update(dt) {
     dt = Math.min(dt, 0.25); S.time += dt;
     if (cfg.dayNight) { const prev = S.hour; S.hour = (S.hour + dt * (24 / (cfg.dayLength * 60))) % 24; if (S.hour < prev) { S.day++; S.firedKey.clear(); } for (const e of EVENTS) { const k = `${S.day}:${e.h}`; if (!S.firedKey.has(k) && S.hour >= e.h && (S.hour - e.h) < 1.2) { S.firedKey.add(k); fire(e.name, e.run); } } }
@@ -241,6 +248,7 @@ export function createSim({ districts, pos, footprints, names = {}, districtOf =
     S.bubbles = S.bubbles.filter((b) => S.time < b.until + 0.6);
     // spatial hash for separation
     const cells = new Map(); for (const n of S.npcs) if (n.present && !n.inside) { const k = `${Math.floor(n.x / 3)},${Math.floor(n.z / 3)}`; (cells.get(k) || cells.set(k, []).get(k)).push(n); }
+    const x0 = new Map(); for (const n of S.npcs) if (n.present && !n.inside) x0.set(n, [n.x, n.z]);
     for (const n of S.npcs) {
       if (!n.present) continue; n.phase += dt * 6;
       n.alpha = clamp(n.alpha + (n.inside ? -dt * 3 : dt * 1.5), 0, 1);
@@ -249,29 +257,31 @@ export function createSim({ districts, pos, footprints, names = {}, districtOf =
       maybeThought(n);
       if (!n.cur) { nextTask(n); }
       const c = n.cur; if (!c) continue;
-      if (c.type === "follow") { const l = S.byId[n.buddy]; if (!l?.present || !l.cur) { n.cur = null; continue; } const tx = l.x - Math.sin(l.heading) * 1.2 + Math.cos(l.heading) * 0.9, tz = l.z - Math.cos(l.heading) * 1.2 - Math.sin(l.heading) * 0.9; const dx = tx - n.x, dz = tz - n.z, d = Math.hypot(dx, dz); if (d > 0.15) { const sp = Math.min(d / dt, l.speed * cfg.speed * 1.4); n.x += (dx / d) * sp * dt; n.z += (dz / d) * sp * dt; n.heading = Math.atan2(dx, dz); n.pose = "walk"; n.state = "walking"; } else { n.pose = "stand"; } n.activity = `walking with ${l.name}`; n.dest = l.dest; if (l.pose !== "walk" && !l.path && d < 0.5) n.pose = "stand"; if (l.cur && l.cur.type !== "goto" && l.cur.type !== "enter" && l.cur.type !== "spot" && l.cur.type !== "patrol" && l.cur.type !== "leave" && l.cur.type !== "meet" && l.cur.type !== "sit") n.cur = null; if (!l.cur) n.cur = null; continue; }
-      if (n.path) { // walking along the path
-        const N = g.nodes; const a = N[n.path[n.seg]], b = N[n.path[n.seg + 1]];
+      if (n.path) { // walking along the path; segment -1 is the approach from where the NPC really stands to the first node (so a new path never makes anyone jump)
+        const N = g.nodes; const a = n.seg < 0 ? n.pre : N[n.path[n.seg]], b = N[n.path[n.seg + 1]];
         if (!b) { arrive(n); continue; }
-        const road = a.e.find((e) => e.to === b.i)?.road; const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
-        // pedestrians wait at a flagged crossing while cars have the green
-        if (b.cross !== undefined && n.t > 0.8 * 0 && lightState(b.cross) === "green" && n.seg >= 0 && n.t < 0.02) { n.wait += dt; n.state = "waiting"; n.pose = "stand"; n.activity = "waiting to cross the road"; continue; }
-        if (b.cross === undefined && a.cross === undefined) n.state = n.state === "waiting" && n.activity === "waiting to cross the road" ? "walking" : n.state;
-        if (n.state === "waiting" && n.activity === "waiting to cross the road") { n.state = "walking"; n.activity = c.label || "walking"; }
-        let sp = n.speed * cfg.speed * (c.type === "leave" || c.type === "meet" ? 1.15 : 1);
-        // slow down for someone directly ahead
+        const road = n.seg >= 0 && N[n.path[n.seg]].e.find((e) => e.to === b.i)?.road; const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+        const crossSeg = n.seg >= 0 && ((a.ring === "outer" && b.cross !== undefined) || (b.ring === "outer" && a.cross !== undefined)), sIdx = crossSeg ? (b.cross !== undefined ? b.cross : a.cross) : -1;
+        if (crossSeg && n.t < 0.02 && lightState(sIdx) === "green") { n.wait += dt; n.state = "waiting"; n.pose = "stand"; n.activity = "waiting to cross the road"; separate(n, dt, cells); continue; }   // cars have the green: pedestrians wait
+        if (n.state === "waiting" && n.activity === "waiting to cross the road") { n.state = c.type === "leave" || c.type === "meet" ? "travelling" : c.type === "patrol" ? "patrolling" : "walking"; n.activity = c.label || "walking"; }
+        const sp = n.speed * cfg.speed * (c.type === "leave" || c.type === "meet" ? 1.15 : 1);
         const hx = Math.sin(n.heading), hz = Math.cos(n.heading); let slow = 1;
         for (let dx = -1; dx <= 1 && slow === 1; dx++) for (let dz = -1; dz <= 1; dz++) for (const o of cells.get(`${Math.floor(n.x / 3) + dx},${Math.floor(n.z / 3) + dz}`) || []) { if (o === n || o.inside) continue; const rx = o.x - n.x, rz = o.z - n.z, d = Math.hypot(rx, rz); if (d < 1.5 && (rx * hx + rz * hz) / (d || 1) > 0.6 && (o.frozen || o.speed < n.speed)) { slow = 0.35; break; } }
         n.t += (sp * slow * dt) / len; n.pose = "walk";
-        if (n.t >= 1) { n.seg++; n.t = 0; n.node = b.i; if (n.seg >= n.path.length - 1) { n.x = b.x; n.z = b.z; arrive(n); continue; } }
-        const A = N[n.path[n.seg]], B = N[n.path[n.seg + 1]]; const px = A.x + (B.x - A.x) * n.t, pz = A.z + (B.z - A.z) * n.t, ll = Math.hypot(B.x - A.x, B.z - A.z) || 1; const off = road ? n.lane + (n.lane > 0 ? 1.6 : -1.6) : n.lane * 0.45;
-        const tx = px + (-(B.z - A.z) / ll) * off, tz = pz + ((B.x - A.x) / ll) * off; const nh = Math.atan2(tx - n.x, tz - n.z); if (Math.hypot(tx - n.x, tz - n.z) > 0.02) n.heading = nh; n.x = tx; n.z = tz;
-        // keep a little personal space from neighbours
-        for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) for (const o of cells.get(`${Math.floor(n.x / 3) + dx},${Math.floor(n.z / 3) + dz}`) || []) { if (o === n || o.inside) continue; const rx = n.x - o.x, rz = n.z - o.z, d = Math.hypot(rx, rz); if (d > 0.001 && d < 0.8) { const k = (0.8 - d) * 0.5; n.x += (rx / d) * k * dt * 4; n.z += (rz / d) * k * dt * 4; } }
-      } else if (c.left !== undefined) { c.left -= dt; if (c.left <= 0) finish(n); }
+        if (n.t >= 1) { n.seg++; n.t = 0; n.node = b.i; if (n.seg >= n.path.length - 1) { n.path = null; n.x = b.x; n.z = b.z; arrive2(n, b); continue; } }
+        const A = n.seg < 0 ? n.pre : N[n.path[n.seg]], B = N[n.path[n.seg + 1]]; const px = A.x + (B.x - A.x) * n.t, pz = A.z + (B.z - A.z) * n.t, ll = Math.hypot(B.x - A.x, B.z - A.z) || 1;
+        const want = road ? n.lane + (n.lane > 0 ? 1.4 : -1.4) : n.lane * 0.45; let wx = (-(B.z - A.z) / ll) * want, wz = ((B.x - A.x) / ll) * want;     // the pavement side of this segment
+        let ux = 0, uz = 0; for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) for (const o of cells.get(`${Math.floor(n.x / 3) + dx},${Math.floor(n.z / 3) + dz}`) || []) { if (o === n || o.inside) continue; const rx = n.x - o.x, rz = n.z - o.z, d = Math.hypot(rx, rz); if (d < 1.2) { const w = (1.2 - d) * 2.2; if (d > 0.02) { ux += (rx / d) * w; uz += (rz / d) * w; } else { const sgn = n.id < o.id ? 1 : -1; ux += (-(B.z - A.z) / ll) * w * sgn; uz += ((B.x - A.x) / ll) * w * sgn; } } }
+        const um = Math.hypot(ux, uz); if (um > 2.2) { ux = (ux / um) * 2.2; uz = (uz / um) * 2.2; } wx += ux; wz += uz;                                   // sidestep people who are too close
+        n.ox = (n.ox || 0) + clamp(wx - (n.ox || 0), -2.6 * dt, 2.6 * dt); n.oz = (n.oz || 0) + clamp(wz - (n.oz || 0), -2.6 * dt, 2.6 * dt);        // eased, so corners and road changes never make anyone jump
+        const tx = px + n.ox, tz = pz + n.oz; if (Math.hypot(tx - n.x, tz - n.z) > 0.004) n.heading = Math.atan2(tx - n.x, tz - n.z); n.x = tx; n.z = tz;
+      } else if (c.left !== undefined) { if (n.slide) { const dx = n.slide.x - n.x, dz = n.slide.z - n.z, d = Math.hypot(dx, dz); if (d < 0.05) n.slide = null; else { const st = Math.min(d, 2 * dt); n.x += (dx / d) * st; n.z += (dz / d) * st; n.heading = Math.atan2(dx, dz); n.pose = "walk"; } separate(n, dt, cells); } else { separate(n, dt, cells); } c.left -= dt; if (c.left <= 0) finish(n); }
       else if (c.type === "idle" || c.type === "patrol") { c.left = c.left ?? c.dur ?? 1; c.left -= dt; n.activity = c.label || n.activity; if (c.left <= 0) finish(n); }
     }
+    capSteps(x0, dt);
   }
+  function capSteps(x0, dt) { const cap = 4.2 * dt; for (const [n, p] of x0) { if (!n.present || n.inside || n.justPlaced) { n.justPlaced = false; continue; } const dx = n.x - p[0], dz = n.z - p[1], d = Math.hypot(dx, dz); if (d > cap) { n.x = p[0] + (dx / d) * cap; n.z = p[1] + (dz / d) * cap; } } }
+  function separate(n, dt, cells) { for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) for (const o of cells.get(`${Math.floor(n.x / 3) + dx},${Math.floor(n.z / 3) + dz}`) || []) { if (o === n || o.inside) continue; const rx = n.x - o.x, rz = n.z - o.z, d = Math.hypot(rx, rz); if (d < 0.8) { const q = d > 0.001 ? (0.8 - d) * 3 * dt : 0.02; n.x += (d > 0.001 ? rx / d : Math.cos(n.phase)) * q; n.z += (d > 0.001 ? rz / d : Math.sin(n.phase)) * q; } } }
   function setHour(h) { S.hour = ((h % 24) + 24) % 24; cfg.hour = S.hour; S.syncT = 0; for (let i = 0; i < 40; i++) { S.syncT = 0; syncPopulation(); } for (const n of S.npcs) if (n.present && n.alpha < 1) n.alpha = 1; }
 
   buildRoster(cfg.population);

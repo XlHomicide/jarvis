@@ -319,6 +319,11 @@ MIGRATIONS: list[str] = [
         approval_id INTEGER, created_by TEXT, created_via TEXT, created_at REAL NOT NULL, started_at REAL, finished_at REAL
     );
     """,
+    """
+    CREATE TABLE city_dialogue (
+        id INTEGER PRIMARY KEY, role_a TEXT NOT NULL, role_b TEXT NOT NULL, lines TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE, created_at REAL NOT NULL
+    );
+    """,
 ]
 
 

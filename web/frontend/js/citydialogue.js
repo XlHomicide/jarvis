@@ -123,7 +123,11 @@ const THOUGHTS = {
   visitor: ["Where did I leave my badge?", "This city is amazing.", "Which way was the hub?"],
   maintenance: ["Where did I leave my tools?", "That bolt needs tightening.", "Time for a break."],
   aitech: ["Hope the agents behave.", "Check the logs again.", "Maybe a smaller model would do."],
-  "*": ["Need to finish this task...", "Time for a break.", "I could use some coffee.", "What a nice evening."],
+  "*": ["Need to finish this task...", "Time for a break.", "I could use some coffee.", "I wonder what's for lunch."],
+};
+const THOUGHT_PHASE = {
+  morning: ["Good morning, city.", "Need my first coffee.", "Let's make today count."], afternoon: ["Almost time for a break.", "The afternoon is flying by.", "Is it five yet?"],
+  evening: ["What a nice evening.", "Nearly time to head home.", "The city looks great tonight."], night: ["Quiet night out here.", "The lights look beautiful.", "Still a few hours to go."],
 };
 const EVENT_LINES = {
   "Morning shift starts": ["Morning shift is starting.", "Time to get to work.", "Here we go again."],
@@ -136,7 +140,7 @@ const EVENT_LINES = {
   "Evening shift change": ["Shift is over. See you tomorrow.", "Night crew is arriving.", "Long day. Heading out."],
 };
 const LOCAL_IDS = new Set(LIB.map((c) => c.id));
-export function libraryStats() { return { conversations: LIB.length, thoughts: Object.values(THOUGHTS).flat().length, eventLines: Object.values(EVENT_LINES).flat().length, slots: Object.keys(SLOTS).length }; }
+export function libraryStats() { return { conversations: LIB.length, thoughts: Object.values(THOUGHTS).flat().length + Object.values(THOUGHT_PHASE).flat().length, eventLines: Object.values(EVENT_LINES).flat().length, slots: Object.keys(SLOTS).length }; }
 
 const FORBIDDEN = /(https?:\/\/|`|\$\(|\bsudo\b|\brm\s+-|\bcurl\b|\bwget\b|\bchmod\b|<\s*script|;\s*\w+\s*\()/i;
 /** AI-generated or imported dialogue is plain text only: anything that looks like a command, link or markup is dropped. */
@@ -174,16 +178,19 @@ export function createDialogue({ rng = Math.random, config = {} } = {}) {
       const key = [a.id, b.id].sort().join("|");
       if (now - (pairLast.get(key) ?? -1e9) < 90 || now - (npcLast.get(a.id) ?? -1e9) < 25 || now - (npcLast.get(b.id) ?? -1e9) < 25) return null;
       if (rng() > 0.35 * cfg.frequency * (0.5 + (a.chatty + b.chatty) / 2)) return null;
-      const cands = all().filter((c) => compat(c, a.role, b.role) && !recent.includes(c.id)).map((c) => [c, score(c, ctx, a.role, b.role)]).filter((x) => x[1] > 0);
+      const pool = all().filter((c) => compat(c, a.role, b.role)).map((c) => [c, score(c, ctx, a.role, b.role)]).filter((x) => x[1] > 0);
+      if (!pool.length) return null;
+      const win = Math.min(12, Math.floor(pool.length / 2));          // never repeat one of the last few – but the window shrinks when few conversations fit, so role-specific talk is not crowded out
+      const cands = pool.filter(([c]) => !recent.slice(-win).includes(c.id));
       if (!cands.length) return null;
       let r = rng() * cands.reduce((s, x) => s + x[1], 0), pick = cands[0][0];
       for (const [c, w] of cands) { r -= w; if (r <= 0) { pick = c; break; } }
-      recent.push(pick.id); if (recent.length > Math.min(40, Math.floor(all().length * 0.6))) recent.shift();
+      recent.push(pick.id); if (recent.length > 40) recent.shift();
       used.set(pick.id, (used.get(pick.id) || 0) + 1); pairLast.set(key, now); npcLast.set(a.id, now); npcLast.set(b.id, now);
       const flip = pick.a === b.role && pick.a !== pick.b;             // the first line is spoken by the NPC whose role the conversation starts with
       return { id: pick.id, generated: !!pick.generated, tags: pick.tags || [], lines: pick.lines.map((t, i) => ({ speaker: (i % 2) ^ (flip ? 1 : 0), text: fill(t, ctx) })) };
     },
-    thought(npc, ctx) { const pool = (THOUGHTS[npc.role] || []).concat(THOUGHTS["*"]); return fill(pool[Math.floor(rng() * pool.length)], ctx || {}); },
+    thought(npc, ctx) { const pool = (THOUGHTS[npc.role] || []).concat(THOUGHTS["*"], THOUGHT_PHASE[ctx?.phase] || []); return fill(pool[Math.floor(rng() * pool.length)], ctx || {}); },
     eventLine(name) { const l = EVENT_LINES[name]; return l ? l[Math.floor(rng() * l.length)] : null; },
     forgetUsage() { used.clear(); recent.length = 0; },
     isLocal: (id) => LOCAL_IDS.has(id),

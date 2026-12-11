@@ -15,6 +15,20 @@ router = APIRouter(prefix="/api/city")
 Auth = Depends(principal)
 
 
+@router.get("/dialogue")
+async def get_dialogue(p: Principal = Auth):
+    """Cached AI-written NPC dialogue (served from the database; the model is never called when an NPC speaks)."""
+    from core import city_dialogue
+    return await asyncio.to_thread(city_dialogue.cached)
+
+
+@router.post("/dialogue/generate")
+async def gen_dialogue(p: Principal = Auth):
+    """Optionally ask the configured AI provider for more NPC dialogue – one background request, rate-limited, plain text only."""
+    from core import city_dialogue
+    return await asyncio.to_thread(city_dialogue.generate)
+
+
 @router.get("/status")
 async def get_status(fresh: bool = False, p: Principal = Auth):
     """One real status per application building (JARVIS City)."""

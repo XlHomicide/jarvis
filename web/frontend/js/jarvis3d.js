@@ -5,48 +5,27 @@
 import { get, isDesktop } from "./api.js";
 import { h, pill, toast } from "./ui.js";
 import { lifecycle, poller } from "./lifecycle.js";
+import { CELL, DCOL, DORDER, RING, footprint, footprints, hash, layout } from "./citylayout.js";
+import { createCityLife } from "./citylife.js";
+import { loadSettings, saveSettings, settingsPanel } from "./citysettings.js";
+import { createCityAudio } from "./cityaudio.js";
+import { post } from "./api.js";
 
 const REDUCED = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-const DCOL = { central: 0x27d7ff, development: 0xa066ff, network: 0x3d8bff, security: 0xff4fd8, entertainment: 0xff5fa8, business: 0xffb02e, personal: 0x58f0c8 };
-const DORDER = ["central", "development", "network", "security", "entertainment", "business", "personal"];
 const SCOL = { active: 0x2fe39b, processing: 0xffb02e, warning: 0xffb02e, failed: 0xff3b4e, paused: 0xa066ff, idle: 0x3a6fb0, disconnected: 0x59657a };
 const SLABEL = { active: "Active", processing: "Processing", warning: "Warning", failed: "Failed", paused: "Paused", idle: "Idle", disconnected: "Disconnected" };
-const CELL = 19, RING = 128;
 const set = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
 const btn = (label, onclick, cls = "") => h("button", { class: `btn ${cls}`, onclick }, label);
 const hex = (n) => "#" + n.toString(16).padStart(6, "0");
 const webglOK = () => { try { const c = document.createElement("canvas"); return !!(c.getContext("webgl2") || c.getContext("webgl")); } catch { return false; } };
-const hash = (s) => { let x = 7; for (const c of s) x = (x * 31 + c.charCodeAt(0)) >>> 0; return x; };
 export const enter = (route) => { location.hash = `#/${route}`; };
-
-// ---- layout: pure function of the navigation config (also used by the tests through cityApi) -------------------------------------------
-export function layout(apps) {
-  const by = {}; apps.filter((a) => a.building).forEach((a) => (by[a.district] ||= []).push(a));
-  const districts = [], pos = {};
-  const ds = DORDER.filter((d) => by[d]);
-  ds.forEach((d, di) => {
-    const list = by[d]; let cx = 0, cz = 0, half;
-    if (d !== "central") { const a = ((di - 1) / (ds.length - 1)) * Math.PI * 2 - Math.PI / 2; cx = Math.cos(a) * RING; cz = Math.sin(a) * RING; }
-    if (d === "central") {
-      const hq = list.find((x) => x.id === "headquarters"), rest = list.filter((x) => x !== hq);
-      if (hq) pos[hq.id] = [0, 0];
-      rest.forEach((a, i) => { const ang = (i / rest.length) * Math.PI * 2 - Math.PI / 2, r = 47; pos[a.id] = [Math.cos(ang) * r, Math.sin(ang) * r]; });
-      half = 66;
-    } else {
-      const cols = Math.ceil(Math.sqrt(list.length * 1.15)), rows = Math.ceil(list.length / cols);
-      list.forEach((a, i) => { const c = i % cols, r = Math.floor(i / cols); pos[a.id] = [cx + (c - (cols - 1) / 2) * CELL, cz + (r - (rows - 1) / 2) * CELL]; });
-      half = Math.max(cols, rows) * CELL / 2 + 6;
-    }
-    districts.push({ id: d, name: list[0].district_name, x: cx, z: cz, half, ids: list.map((a) => a.id), color: DCOL[d] || 0x27d7ff });
-  });
-  return { districts, pos };
-}
 
 export async function jarvisCity(root) {
   const apps = (await get("/api/ui/apps").catch(() => [])).filter((a) => a.building && (isDesktop || !a.desktop_only));
   if (!apps.length) { root.append(h("div", { class: "banner err" }, "The navigation configuration could not be loaded from the JARVIS core.")); return; }
   const byId = Object.fromEntries(apps.map((a) => [a.id, a])), L = layout(apps);
   let status = {}, summary = {}, selected = null, hoveredId = null, entering = null, scene3d = null, userLow = false;
+  const cityCfg = loadSettings(), clockPill = h("span", { class: "pill info", title: "City time" }, ""), audio = createCityAudio();
   let lowPower = localStorage.getItem("jarvis_jc_low") === "1";
   const mobile = window.matchMedia("(max-width: 820px)").matches;
   if (mobile && localStorage.getItem("jarvis_jc_low") === null) lowPower = true;
@@ -87,16 +66,19 @@ export async function jarvisCity(root) {
     controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
     controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
     const disp = [], pickables = [], bmap = {}, anim = [], beacons = {}, track = (o) => { disp.push(o); return o; };
+    let life = null;      // City 2.0: people, traffic, bubbles (citylife.js); created once the buildings exist
     const cache = new Map(); const memo = (k, f) => { if (!cache.has(k)) cache.set(k, track(f())); return cache.get(k); };
 
     // sky + ground
     const sk = document.createElement("canvas"); sk.width = 4; sk.height = 256; { const c = sk.getContext("2d"), g = c.createLinearGradient(0, 0, 0, 256); g.addColorStop(0, "#04010f"); g.addColorStop(0.5, "#1a0a40"); g.addColorStop(0.85, "#3a1670"); g.addColorStop(1, "#0d2562"); c.fillStyle = g; c.fillRect(0, 0, 4, 256); }
     const skyTex = track(new THREE.CanvasTexture(sk)); skyTex.colorSpace = THREE.SRGBColorSpace; scene.background = skyTex;
+    const mix = (a, b, t) => { const A = new THREE.Color(a), B = new THREE.Color(b); return "#" + A.lerp(B, t).getHexString(); };
+    let skyF = -1;
     const gc = document.createElement("canvas"); gc.width = gc.height = 128; { const c = gc.getContext("2d"); c.fillStyle = "#06031a"; c.fillRect(0, 0, 128, 128); c.strokeStyle = "rgba(120,90,255,.6)"; c.strokeRect(0, 0, 128, 128); c.strokeStyle = "rgba(40,200,255,.2)"; c.beginPath(); c.moveTo(64, 0); c.lineTo(64, 128); c.moveTo(0, 64); c.lineTo(128, 64); c.stroke(); }
     const gt = track(new THREE.CanvasTexture(gc)); gt.wrapS = gt.wrapT = THREE.RepeatWrapping; gt.repeat.set(90, 90); gt.colorSpace = THREE.SRGBColorSpace; gt.anisotropy = 4;
     const ground = new THREE.Mesh(track(new THREE.PlaneGeometry(900, 900)), track(new THREE.MeshStandardMaterial({ map: gt, emissiveMap: gt, emissive: 0xffffff, emissiveIntensity: 0.5, roughness: 0.9 }))); ground.rotation.x = -Math.PI / 2; ground.position.y = -0.05; scene.add(ground);
-    scene.add(new THREE.AmbientLight(0x6a5cff, 0.6), new THREE.HemisphereLight(0x8a6bff, 0x0c1c55, 0.75));
-    const lights = [[0x27d7ff, 0, 40, 0, 2600], [0xff4fd8, -140, 40, 100, 1900], [0x8a5cff, 140, 40, -100, 1900]].map(([c, x, y, z, i]) => { const l = new THREE.PointLight(c, i, 260, 1.5); l.position.set(x, y, z); scene.add(l); return l; });
+    const amb = new THREE.AmbientLight(0x6a5cff, 0.6), hemi = new THREE.HemisphereLight(0x8a6bff, 0x0c1c55, 0.75); scene.add(amb, hemi);
+    const lights = [[0x27d7ff, 0, 40, 0, 2600], [0xff4fd8, -140, 40, 100, 1900], [0x8a5cff, 140, 40, -100, 1900]].map(([c, x, y, z, i]) => { const l = new THREE.PointLight(c, i, 260, 1.5); l.userData.base = i; l.position.set(x, y, z); scene.add(l); return l; });
 
     // materials / textures
     const winTex = (color) => memo(`win${color}`, () => { const c = document.createElement("canvas"); c.width = 64; c.height = 128; const x = c.getContext("2d"); x.fillStyle = "#05051a"; x.fillRect(0, 0, 64, 128); const col = hex(color), r = (() => { let s = color; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); })();
@@ -147,7 +129,7 @@ export async function jarvisCity(root) {
     });
     // buildings
     L.districts.forEach((d) => d.ids.forEach((id) => {
-      const a = byId[id], [x, z] = L.pos[id], r = hash(id), w = id === "headquarters" ? 18 : 9 + (r % 3), H = id === "headquarters" ? 58 : 16 + (r % 13) * 1.3;
+      const a = byId[id], [x, z] = L.pos[id], r = hash(id), { w, top: H } = footprint(id);
       const grp = special(id, w, H, d.color) || archetype(id === "assistant" ? "dome" : ARCH[r % ARCH.length], w, H, d.color, id);
       grp.position.set(x, 0.75, z); grp.rotation.y = Math.atan2(-x, -z) * 0 + ((r >> 3) % 4) * 0; grp.userData = { bid: id, top: H, w };
       const beacon = new THREE.Mesh(geo("beacon", () => new THREE.SphereGeometry(1.3, 14, 10)), beaconMats.idle); beacon.position.y = H * 1.38 + 3; grp.add(beacon); beacons[id] = beacon;
@@ -188,10 +170,18 @@ export async function jarvisCity(root) {
       c.fillStyle = "#27d7ff"; c.font = "bold 44px monospace"; c.fillText("JARVIS CITY", 24, 64); c.font = "bold 30px monospace";
       [[`${apps.length} buildings`, "#cfe3ff"], [`${n("active") + n("processing")} active / processing`, "#2fe39b"], [`${n("warning") + n("failed")} need attention`, n("warning") + n("failed") ? "#ff5064" : "#7f93b0"], [`agents ${summary.agents_active ?? "–"}/${summary.agents ?? "–"} · modules ${summary.modules ?? "–"}`, "#cfe3ff"]].forEach(([t, col], i) => { c.fillStyle = col; c.fillText(t, 24, 118 + i * 44); }); btex.needsUpdate = true; }
 
+    // day / night: the simulation's clock drives sky, fog, lights and how brightly the windows glow (cyberpunk palette at every hour)
+    function applyDaylight(f) {
+      if (Math.abs(f - skyF) > 0.02) { skyF = f; const c = sk.getContext("2d"), gr = c.createLinearGradient(0, 0, 0, 256); gr.addColorStop(0, mix("#04010f", "#16226e", f)); gr.addColorStop(0.5, mix("#1a0a40", "#5a34a8", f)); gr.addColorStop(0.85, mix("#3a1670", "#7a4ad0", f)); gr.addColorStop(1, mix("#0d2562", "#2f86d6", f)); c.fillStyle = gr; c.fillRect(0, 0, 4, 256); skyTex.needsUpdate = true; }
+      scene.fog.color.set(mix("#050214", "#1c1858", f)); amb.intensity = 0.34 + 0.28 * f; hemi.intensity = 0.45 + 0.3 * f; lights.forEach((l) => { l.intensity = l.userData.base * (1.3 - 0.55 * f); });
+      for (const [k, m] of cache) { if (k.startsWith("body")) m.emissiveIntensity = 0.75 + (1 - f) * 1.15; }
+      ground.material.emissiveIntensity = 0.3 + (1 - f) * 0.3; stars.material.opacity = 0.85 * (1 - f); stars.visible = !low || f < 0.3; renderer.toneMappingExposure = 1.15 + f * 0.08; kick();
+    }
+
     // quality, size, loop
     let low = lowPower, W = 1, H_ = 1, raf = 0, running = false, last = 0, clock = 0, frames = [], tween = null, saved = null;
-    function applyQuality() { low = lowPower; renderer.setPixelRatio(low ? 1 : Math.min(devicePixelRatio || 1, 1.75)); buildSkyline(low ? 0 : 90); buildTraffic(low ? 10 : 34); stars.visible = !low; lights.forEach((l, i) => { l.visible = !low || i === 0; }); resize(); }
-    function resize() { const r = stage.getBoundingClientRect(); W = Math.max(200, r.width); H_ = Math.max(200, r.height); renderer.setSize(W, H_, false); camera.aspect = W / H_; camera.updateProjectionMatrix(); kick(); }
+    function applyQuality() { low = lowPower; renderer.setPixelRatio(low ? 1 : Math.min(devicePixelRatio || 1, 1.75)); buildSkyline(low ? 0 : 90); buildTraffic(0); life?.setLow(low); stars.visible = !low; lights.forEach((l, i) => { l.visible = !low || i === 0; }); resize(); }
+    function resize() { const r = stage.getBoundingClientRect(); W = Math.max(200, r.width); H_ = Math.max(200, r.height); life?.resize(W, H_); renderer.setSize(W, H_, false); camera.aspect = W / H_; camera.updateProjectionMatrix(); kick(); }
     const ro = new ResizeObserver(resize); ro.observe(stage);
     const fly = (p, t, ms = 900, done) => { tween = { t0: performance.now(), ms: REDUCED ? 1 : ms, p0: camera.position.clone(), q0: controls.target.clone(), p1: p, q1: t, done }; kick(); };
     const camState = () => ({ p: camera.position.toArray(), t: controls.target.toArray() });
@@ -205,9 +195,10 @@ export async function jarvisCity(root) {
     controls.addEventListener("change", () => { const t = controls.target, k = 230 / Math.max(230, Math.hypot(t.x, t.z)); if (k < 1) { t.x *= k; t.z *= k; } });
 
     function frame(ts) {
-      raf = 0; if (!running || document.hidden) return; const dt = Math.min(0.1, (ts - (last || ts)) / 1000);
+      raf = 0; if (!running || document.hidden) return; const rdt = Math.min(0.5, (ts - (last || ts)) / 1000), dt = Math.min(0.1, rdt);
       if (low && ts - last < 1000 / 30) { schedule(); return; } last = ts; clock += dt;
       if (tween) { const k = Math.min(1, (performance.now() - tween.t0) / tween.ms), e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2; camera.position.lerpVectors(tween.p0, tween.p1, e); controls.target.lerpVectors(tween.q0, tween.q1, e); if (k >= 1) { const f = tween.done; tween = null; f?.(); } }
+      if (!REDUCED) { life?.update(rdt); } else if (life && Math.floor(clock * 2) !== Math.floor((clock - dt) * 2) && Math.floor(clock) % 3 === 0) life.update(0.02);
       if (!REDUCED) { anim.forEach((f) => f(clock, dt)); Object.entries(beacons).forEach(([id, b]) => { const s = stOf(id).status; const p = s === "active" || s === "processing" || s === "warning" || s === "failed" ? 1 + Math.sin(clock * (s === "failed" ? 9 : 3.2) + hash(id)) * 0.28 : 1; b.scale.setScalar(p); }); }
       controls.update(); renderer.render(scene, camera);
       frames.push(dt * 1000); if (frames.length > 120) { const avg = frames.reduce((a, b) => a + b, 0) / frames.length; frames = []; if (!low && !userLow && avg > 50 && !REDUCED) { lowPower = true; localStorage.setItem("jarvis_jc_low", "1"); syncLow(); applyQuality(); toast({ title: "City switched to low-power mode", body: `Frames took ${avg.toFixed(0)} ms here. Toggle it with the Low power button.` }, 8000); } }
@@ -218,12 +209,13 @@ export async function jarvisCity(root) {
 
     // picking, hover, click
     const ray = new THREE.Raycaster(), ptr = new THREE.Vector2(); let down = null, lastMove = 0;
-    const pick = (ev) => { const r = canvas.getBoundingClientRect(); ptr.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1); ray.setFromCamera(ptr, camera); const hit = ray.intersectObjects(pickables, false)[0]; return hit ? hit.object.userData.bid : null; };
+    const pickHit = (ev) => { const r = canvas.getBoundingClientRect(); ptr.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1); ray.setFromCamera(ptr, camera); const hit = ray.intersectObjects(pickables, false)[0]; return hit || null; };
+    const pick = (ev) => pickHit(ev)?.object.userData.bid || null;
     function hover(id, ev) { if (id !== hoveredId) { if (hoveredId && bmap[hoveredId] && hoveredId !== selected) bmap[hoveredId].userData.halo.visible = false; hoveredId = id; if (id) bmap[id].userData.halo.visible = true; canvas.style.cursor = id ? "pointer" : "grab"; }
       if (id && ev) { const a = byId[id], s = stOf(id); tip.hidden = false; tip.style.left = `${ev.offsetX + 14}px`; tip.style.top = `${ev.offsetY + 14}px`; set(tip, h("b", {}, a.name), h("div", { class: "muted" }, a.district_name), h("div", {}, h("span", { class: `jc-dot s-${s.status}` }), ` ${SLABEL[s.status]}${s.task ? " – " + s.task : ""}`), h("div", { class: "muted" }, "click to enter")); } else tip.hidden = true; kick(); }
     canvas.addEventListener("pointerdown", (e) => { down = [e.clientX, e.clientY]; });
-    canvas.addEventListener("pointerup", (e) => { if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 6) { const id = pick(e); if (id) enterBuilding(id); } down = null; });
-    canvas.addEventListener("pointermove", (e) => { if (e.pointerType !== "mouse" || e.buttons || performance.now() - lastMove < 40) return; lastMove = performance.now(); hover(pick(e), e); });
+    canvas.addEventListener("pointerup", (e) => { if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 6) { const nb = pickHit(e), nn = life?.pickNpc(e); if (nn && (!nb || nn.distance < nb.distance)) life.select(nn.npc.id); else if (nb) enterBuilding(nb.object.userData.bid); else if (life?.selected()) life.select(null); } down = null; });
+    canvas.addEventListener("pointermove", (e) => { if (e.pointerType !== "mouse" || e.buttons || performance.now() - lastMove < 40) return; lastMove = performance.now(); const nb = pickHit(e), nn = life?.pickNpc(e); if (nn && (!nb || nn.distance < nb.distance)) { hover(null); tip.hidden = false; tip.style.left = `${e.offsetX + 14}px`; tip.style.top = `${e.offsetY + 14}px`; set(tip, h("b", {}, nn.npc.name), h("div", { class: "muted" }, nn.npc.title), h("div", {}, nn.npc.activity), h("div", { class: "muted" }, "click for details")); canvas.style.cursor = "pointer"; } else hover(nb ? nb.object.userData.bid : null, e); });
     canvas.addEventListener("pointerleave", () => hover(null));
     function enterBuilding(id) {
       if (entering) return; const a = byId[id]; entering = id; selected = id; saved = camState(); sessionStorage.setItem("jarvis_jc_cam", JSON.stringify(saved));
@@ -232,22 +224,24 @@ export async function jarvisCity(root) {
     }
     const onFs = () => setTimeout(resize, 80), onVis = () => (document.hidden ? stop() : start());
     document.addEventListener("fullscreenchange", onFs); document.addEventListener("visibilitychange", onVis);
-    function start() { if (running) return; running = true; last = 0; kick(); }
-    function stop() { running = false; cancelAnimationFrame(raf); raf = 0; }
+    function start() { if (running) return; running = true; last = 0; audio.resume(); kick(); }
+    function stop() { running = false; cancelAnimationFrame(raf); raf = 0; audio.pause(); }
     function returned() { entering = null; banner.hidden = true; if (selected && bmap[selected]) bmap[selected].userData.halo.visible = false; selected = null; tween = null; if (saved) putCam(saved); }
+    life = createCityLife({ THREE, scene, camera, controls, canvas, stage, L, apps, footprints: footprints(L), pos: L.pos, cfg: cityCfg, setLight: applyDaylight,
+      hooks: { onClock: (hr, ph) => { clockPill.textContent = `${String(Math.floor(hr)).padStart(2, "0")}:${String(Math.floor((hr % 1) * 60)).padStart(2, "0")} · ${ph}`; }, onSelect: () => kick() } });
     applyQuality(); paintBoard(); stage.append(tip);
     canvas.jcApi = {
       ids: () => Object.keys(bmap), districts: () => L.districts.map((d) => d.id), selected: () => selected, running: () => running, entering: () => entering, status: (id) => stOf(id).status,
       beaconColor: (id) => beacons[id].material.emissive.getHex(), streams: () => streams.map((s) => s.id),
       camera: () => ({ x: camera.position.x, y: camera.position.y, z: camera.position.z, tx: controls.target.x, tz: controls.target.z, dist: camera.position.distanceTo(controls.target) }),
-      stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, low, pixelRatio: renderer.getPixelRatio(), traffic: tN, tweening: !!tween }),
+      stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, low, pixelRatio: renderer.getPixelRatio(), traffic: life ? life.api.stats().cars : 0, tweening: !!tween }), life: life.api,
       refresh: () => loadStatus(true), capture: () => { renderer.render(scene, camera); return canvas.toDataURL("image/png"); }, setCamera: (s) => putCam(s), camState,
       screenPos: (id) => { const r = canvas.getBoundingClientRect(), top = bmap[id].userData.top, b = bmap[id].position, v = new THREE.Vector3();
         for (const fy of [0.35, 0.55, 0.2, 0.75, 0.1]) for (const dx of [0, -3, 3, -5, 5]) { v.set(b.x + dx, top * fy, b.z); const q = v.clone().project(camera); if (q.z > 1 || Math.abs(q.x) > 0.97 || Math.abs(q.y) > 0.97) continue; ptr.set(q.x, q.y); ray.setFromCamera(ptr, camera); const hit = ray.intersectObjects(pickables, false)[0]; if (hit && hit.object.userData.bid === id) { const x = r.left + (q.x * 0.5 + 0.5) * r.width, y = r.top + (-q.y * 0.5 + 0.5) * r.height; if (document.elementFromPoint(x, y) === canvas) return { x, y }; } }
         return null; },
     };
-    return { canvas, resize, applyQuality, start, stop, home, flyDistrict, returned, onStatus: () => { Object.entries(beacons).forEach(([id, b]) => { b.material = beaconMats[stOf(id).status] || beaconMats.idle; }); buildStreams(); paintBoard(); activity = 0.5 + Math.min(1.5, Object.values(status).filter((s) => s.status === "active").length / 6); kick(); },
-      dispose: () => { stop(); ro.disconnect(); document.removeEventListener("fullscreenchange", onFs); document.removeEventListener("visibilitychange", onVis); controls.dispose();
+    return { canvas, life, resize, applyQuality, start, stop, home, flyDistrict, returned, onStatus: () => { { const bad = Object.values(status).filter((x) => x.status === "warning" || x.status === "failed").length; life.setFacts({ alert: bad > 0, alertCount: bad, agentsActive: summary.agents_active || 0 }); } Object.entries(beacons).forEach(([id, b]) => { b.material = beaconMats[stOf(id).status] || beaconMats.idle; }); buildStreams(); paintBoard(); activity = 0.5 + Math.min(1.5, Object.values(status).filter((s) => s.status === "active").length / 6); kick(); },
+      dispose: () => { stop(); life?.dispose(); audio.dispose(); ro.disconnect(); document.removeEventListener("fullscreenchange", onFs); document.removeEventListener("visibilitychange", onVis); controls.dispose();
         scene.traverse((o) => { o.geometry?.dispose?.(); const m = o.material; (Array.isArray(m) ? m : m ? [m] : []).forEach((x) => { x.map?.dispose?.(); x.emissiveMap?.dispose?.(); x.dispose?.(); }); }); disp.forEach((d) => d.dispose?.()); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); } };
   }
   if (gl) { try { scene3d = await buildScene(); } catch (e) { console.error("JARVIS City 3D failed", e); toast({ title: "3D city could not start", body: `${e.message}. Showing the building list instead.`, level: "warning" }, 9000); } }
@@ -255,14 +249,22 @@ export async function jarvisCity(root) {
   // ---- chrome ---------------------------------------------------------------------------------------------------------------------------
   const lowBtn = btn("", () => { lowPower = !lowPower; userLow = !lowPower; localStorage.setItem("jarvis_jc_low", lowPower ? "1" : "0"); syncLow(); scene3d?.applyQuality(); }, "sm");
   function syncLow() { lowBtn.textContent = lowPower ? "Low power: on" : "Low power: off"; } syncLow();
+  // ---- City 2.0 settings, optional sound and cached dialogue (the settings panel only exists when the 3D city does)
+  const onCityChange = (key) => { scene3d?.life.settingsChanged(key); if (key === "sound.on" || key === "reset") applyAudio(); };
+  function applyAudio() { if (!scene3d) return; if (cityCfg.sound.on) audio.enable(() => scene3d.life.api.audioState(), cityCfg).catch((e) => toast({ title: "Sound could not start", body: e.message, level: "warning" })); else audio.disable(); }
+  async function loadDialogue() { try { const r = await get("/api/city/dialogue"); const n = scene3d?.life.addDialogue(r.conversations); aiNote.textContent = r.conversations.length ? `${r.conversations.length} AI-written conversations cached (${r.updated ? "last " + new Date(r.updated * 1000).toLocaleDateString() : ""}).` : "No AI-written dialogue cached yet."; return n; } catch { return 0; } }
+  const aiNote = h("small", { class: "muted" }, "");
+  async function generateDialogue() { const r = await post("/api/city/dialogue/generate", {}); if (r.started) setTimeout(loadDialogue, 25000); return r.message; }
+  const settingsBox = h("div", { class: "jc-settings-wrap", hidden: true }, scene3d ? settingsPanel(cityCfg, onCityChange, { generate: generateDialogue, aiStatus: () => "" }) : null, aiNote);
   const bar = h("div", { class: "jc-bar" }, btn("⟲ Reset camera", () => scene3d?.home(), "sm"),
     ...L.districts.map((d) => h("button", { class: "btn sm jc-chip", style: { "--c": hex(d.color) }, onclick: () => scene3d?.flyDistrict(d.id) }, d.name.replace(" District", ""))),
     btn("⛶ Full screen", () => (document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen?.().catch(() => toast({ title: "Full screen was refused by the browser", level: "warning" }))), "sm"),
-    scene3d ? lowBtn : null, btn(scene3d || !gl ? "List only" : "3D view", () => { localStorage.setItem("jarvis_jc_list", scene3d ? "1" : "0"); location.reload(); }, "sm"));
-  stage.append(banner, hud, bar);
-  set(hud, h("div", { class: "jc-title" }, h("b", {}, "JARVIS CITY"), h("span", { class: "muted" }, "every building is an application – click one to enter")), live,
+    scene3d ? lowBtn : null, scene3d ? btn("⚙ City settings", () => { settingsBox.hidden = !settingsBox.hidden; }, "sm") : null, btn(scene3d || !gl ? "List only" : "3D view", () => { localStorage.setItem("jarvis_jc_list", scene3d ? "1" : "0"); location.reload(); }, "sm"));
+  stage.append(banner, hud, bar, settingsBox);
+  if (scene3d) { loadDialogue(); }
+  set(hud, h("div", { class: "jc-title" }, h("b", {}, "JARVIS CITY"), h("span", { class: "muted" }, "every building is an application – click one to enter; click a person to see what they are doing")), h("div", { class: "row wrap" }, live, scene3d ? clockPill : null),
     scene3d ? null : pill("3D unavailable here – every building is listed below", "warn"));
-  const legend = h("div", { class: "jc-legend muted" }, "Building beacons, glow and the data streams from Headquarters follow each application's real status (green active · amber processing/warning · red failed · violet paused · blue idle · grey disconnected). Skyline, stars and ambient traffic are decoration.");
+  const legend = h("div", { class: "jc-legend muted" }, "Building beacons, glow and the data streams from Headquarters follow each application's real status (green active · amber processing/warning · red failed · violet paused · blue idle · grey disconnected). The people, their conversations, cars, building screens, hologram ads and the skyline are an environmental simulation (decoration): NPC dialogue is text only and never runs anything.");
   root.classList.add("jc-root");
   if (scene3d) root.append(stage, legend, h("details", { class: "jc-details" }, h("summary", {}, "All buildings"), listBox)); else root.append(h("div", { class: "jc-stage jc-flat" }, hud, bar), legend, listBox);
   drawList(); await loadStatus(true);
