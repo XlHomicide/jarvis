@@ -134,6 +134,21 @@ def test_history_translates_to_claude_format():
     assert out2[1]["content"] is native["t1"]          # this request's own Claude turn replayed verbatim
 
 
+def test_history_repairs_tool_calls_missing_a_response():
+    """A restart/crash mid-tool-execution can leave an assistant tool_calls row with no stored tool
+    response; OpenAI rejects such a request outright, so history() must synthesize one."""
+    cid = engine.new_conversation("desktop", "orphaned tool call")
+    engine.store_message(cid, "user", "run it", "desktop", broadcast=False)
+    engine.store_message(cid, "assistant", None, "jarvis",
+                          tool_calls=[{"id": "call_1", "type": "function",
+                                       "function": {"name": "do_thing", "arguments": "{}"}}], broadcast=False)
+    # no matching tool response was ever stored (the process died before it could run)
+    out = engine.history(cid)
+    assert [m["role"] for m in out] == ["user", "assistant", "tool"]
+    assert out[2]["tool_call_id"] == "call_1"
+    assert json.loads(out[2]["content"])["ok"] is False
+
+
 def test_claude_round_streams_text_and_maps_tool_calls(monkeypatch):
     p = providers.AnthropicProvider()
     monkeypatch.setattr(config, "get", lambda k: "sk-ant-test-key-123456" if k == "anthropic_api_key" else "")

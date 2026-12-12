@@ -163,7 +163,18 @@ def history(cid: int, limit: int = HISTORY_LIMIT) -> list[dict]:
         out.append(m)
     # drop tool messages whose assistant call fell outside the window
     valid_ids = {tc["id"] for m in out if m.get("tool_calls") for tc in m["tool_calls"]}
-    return [m for m in out if m["role"] != "tool" or m.get("tool_call_id") in valid_ids]
+    out = [m for m in out if m["role"] != "tool" or m.get("tool_call_id") in valid_ids]
+    # repair the reverse case: an assistant tool_calls message whose response(s) were never stored
+    # (e.g. a restart/crash interrupted tool execution) – OpenAI rejects such a request outright.
+    answered_ids = {m["tool_call_id"] for m in out if m["role"] == "tool"}
+    repaired: list[dict] = []
+    for m in out:
+        repaired.append(m)
+        for tc in m.get("tool_calls") or ():
+            if tc["id"] not in answered_ids:
+                repaired.append({"role": "tool", "tool_call_id": tc["id"],
+                                  "content": json.dumps({"ok": False, "error": "interrupted – no result was recorded"})})
+    return repaired
 
 
 # ---------------------------------------------------------------- prompt
