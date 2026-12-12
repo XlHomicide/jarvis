@@ -223,6 +223,21 @@ export function createSim({ districts, pos, footprints, names = {}, districtOf =
   function maintenanceOp() { const crew = S.npcs.filter((n) => n.present && !n.inside && n.role === "maintenance"); if (!crew.length) return; const t = pick(ids); S.activeEvent = { name: "Maintenance operation", until: S.time + 60 }; fireMaint(crew, t); }
   function fireMaint(crew, t) { S.stats.events++; announce(`Maintenance operation at ${names[t] || t}`); for (const n of crew.slice(0, 3)) interrupt(n, [{ type: "spot", id: t, spot: "tool", dur: 30 + rng() * 20, pose: "operate", label: `maintenance operation at ${names[t] || t}` }]); emit("event", "Maintenance operation"); }
 
+  /** Send one on-duty NPC to visibly handle a REAL event that already happened (a tool call, a file operation…).
+   * Never invents work: if nobody is present and free, it does nothing and returns null. `excludeIds` lets the
+   * caller avoid re-picking an NPC it already has a carried-object visual attached to. */
+  function dispatch(buildingId, { label, excludeIds } = {}) {
+    if (!g.doors[buildingId]) return null;
+    const skip = excludeIds && excludeIds.length ? new Set(excludeIds) : null;
+    const pool = S.npcs.filter((n) => n.present && !n.inside && !n.convo && n.cur?.type !== "leave" && (!skip || !skip.has(n.id)));
+    if (!pool.length) return null;
+    const n = pool.find((x) => x.work === buildingId) || pick(pool);
+    interrupt(n, [{ type: "goto", node: doorOf(buildingId), label: label || `heading to ${names[buildingId] || buildingId}` },
+                  { type: "idle", dur: 2.4 + rng() * 1.6, pose: "stand", label: label || n.activity }]);
+    announce(label || `${n.name} is handling a task at ${names[buildingId] || buildingId}`);
+    return n.id;
+  }
+
   function spawn(n) { const gt = gate(); place(n, gt, 0); n.tasks = []; n.activity = "arriving for work"; n.state = "walking"; }
   function syncPopulation() {
     const f = presence(S.hour); const want = (n) => n.threshold <= f && !(n.role === "visitor" && (S.hour < 8 || S.hour > 20));
@@ -288,7 +303,7 @@ export function createSim({ districts, pos, footprints, names = {}, districtOf =
   return {
     cfg, graph: g, dialogue, state: S, get npcs() { return S.npcs; }, get hour() { return S.hour; }, update, setHour, setPopulation(n) { cfg.population = n; const old = S.npcs; buildRoster(n); for (const o of old) if (o.present) { /* roster rebuilt: previous NPCs leave instantly */ } setHour(S.hour); },
     lightState, lights: g.spokes.map((s) => ({ si: s.si, node: g.nodes[s.node], dir: s.dir })), on(fn) { S.listeners.push(fn); return () => { S.listeners = S.listeners.filter((f) => f !== fn); }; }, setFacts(f) { Object.assign(S.facts, f); },
-    announce, activeBubbles: () => S.bubbles.filter((b) => S.time >= b.start && S.time < b.until), nodeAt, maintenanceOp,
+    announce, dispatch, activeBubbles: () => S.bubbles.filter((b) => S.time >= b.start && S.time < b.until), nodeAt, maintenanceOp,
     phase: () => phaseOf(S.hour), daylight: () => daylight(S.hour), occupancy: (id) => S.byBuilding[id] || 0,
     stats: () => ({ ...S.stats, present: S.npcs.filter((n) => n.present).length, inside: S.npcs.filter((n) => n.inside).length, total: S.npcs.length, states: S.npcs.reduce((m, n) => (n.present && (m[n.state] = (m[n.state] || 0) + 1), m), {}) }),
   };
