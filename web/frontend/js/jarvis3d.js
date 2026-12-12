@@ -7,6 +7,7 @@ import { h, pill, toast } from "./ui.js";
 import { lifecycle, poller } from "./lifecycle.js";
 import { CELL, DCOL, DORDER, RING, footprint, footprints, hash, layout } from "./citylayout.js";
 import { createCityLife } from "./citylife.js";
+import { createTown } from "./citytown.js";
 import { createEnvironment } from "./cityenv.js";
 import { loadSettings, saveSettings, settingsPanel } from "./citysettings.js";
 import { createCityAudio } from "./cityaudio.js";
@@ -67,7 +68,7 @@ export async function jarvisCity(root) {
     controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
     controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
     const disp = [], pickables = [], bmap = {}, anim = [], beacons = {}, track = (o) => { disp.push(o); return o; };
-    let life = null, env = null;      // City 2.0: people, traffic, bubbles (citylife.js); created once the buildings exist
+    let life = null, env = null, town = null;      // City 2.0: people, traffic, bubbles (citylife.js); created once the buildings exist
     const cache = new Map(); const memo = (k, f) => { if (!cache.has(k)) cache.set(k, track(f())); return cache.get(k); };
 
     // sky + ground
@@ -123,8 +124,9 @@ export async function jarvisCity(root) {
     const haloMat = track(new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, side: THREE.DoubleSide }));
 
     // districts
+    const padMats = [];
     L.districts.forEach((d) => {
-      const pad = new THREE.Mesh(track(new THREE.BoxGeometry(d.half * 2, 0.8, d.half * 2)), track(new THREE.MeshStandardMaterial({ color: 0x0c0a2c, emissive: d.color, emissiveIntensity: 0.12, metalness: 0.8, roughness: 0.3 }))); pad.position.set(d.x, 0.35, d.z); scene.add(pad);
+      const pad = new THREE.Mesh(track(new THREE.BoxGeometry(d.half * 2, 0.8, d.half * 2)), track(new THREE.MeshStandardMaterial({ color: 0x0c0a2c, emissive: d.color, emissiveIntensity: 0.12, metalness: 0.8, roughness: 0.3 }))); pad.position.set(d.x, 0.35, d.z); scene.add(pad); padMats.push(pad.material);
       const e = new THREE.LineSegments(track(new THREE.EdgesGeometry(pad.geometry)), track(new THREE.LineBasicMaterial({ color: d.color }))); e.position.copy(pad.position); scene.add(e);
       const s = sign(d.name.toUpperCase(), d.color, 64); s.position.set(d.x, 6, d.z + d.half + 4); scene.add(s);
     });
@@ -139,11 +141,11 @@ export async function jarvisCity(root) {
       grp.traverse((o) => { if (o.isMesh && o !== beacon && o !== halo) { o.userData.bid = id; pickables.push(o); } }); beacon.userData.bid = id; pickables.push(beacon);
       scene.add(grp); bmap[id] = grp;
     }));
-    // roads from the centre to every district + traffic (decoration)
-    const roadMat = track(new THREE.MeshStandardMaterial({ color: 0x0a0824, emissive: 0x4b2bb8, emissiveIntensity: 0.7 })), paths = [];
-    L.districts.filter((d) => d.id !== "central").forEach((d) => { const len = Math.hypot(d.x, d.z), ang = Math.atan2(d.x, d.z); const rd = new THREE.Mesh(track(new THREE.BoxGeometry(3.2, 0.12, len)), roadMat); rd.position.set(d.x / 2, 0.1, d.z / 2); rd.rotation.y = ang; scene.add(rd);
+    // decorative traffic paths (the crude straight-box roads + ring torus that used to be drawn here are superseded by
+    // citytown.js's lane-marked ring road, spokes, kerbs and crossings, added below once the sim graph exists)
+    const paths = [];
+    L.districts.filter((d) => d.id !== "central").forEach((d) => { const len = Math.hypot(d.x, d.z), ang = Math.atan2(d.x, d.z); void len;
       paths.push({ a: new THREE.Vector3(Math.sin(ang) * 70, 0.5, Math.cos(ang) * 70), b: new THREE.Vector3(d.x - Math.sin(ang) * (d.half + 2), 0.5, d.z - Math.cos(ang) * (d.half + 2)), ang }); });
-    const centre = L.districts.find((d) => d.id === "central"); if (centre) { const rr = new THREE.Mesh(track(new THREE.TorusGeometry(70, 0.7, 6, 90)), neon(0x5a35c8, 0.9)); rr.rotation.x = Math.PI / 2; rr.position.y = 0.3; scene.add(rr); }
     let traffic = null, tN = 0; const tdat = [], dummy = new THREE.Object3D(); let activity = 1;
     function buildTraffic(n) { if (traffic) { scene.remove(traffic); traffic.geometry.dispose(); traffic.material.dispose(); traffic = null; } tN = paths.length ? n : 0; tdat.length = 0; if (!tN) return; traffic = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, 0.6, 2.4), new THREE.MeshBasicMaterial({ color: 0xffffff }), tN); const col = new THREE.Color();
       for (let i = 0; i < tN; i++) { tdat.push({ p: paths[i % paths.length], f: Math.random(), dir: i % 2 ? 1 : -1, sp: 0.04 + Math.random() * 0.06 }); col.setHex([0x27d7ff, 0xff4fd8, 0xa066ff, 0xffd24d][i % 4]); traffic.setColorAt(i, col); } scene.add(traffic); }
@@ -199,7 +201,7 @@ export async function jarvisCity(root) {
       raf = 0; if (!running || document.hidden) return; const rdt = Math.min(0.5, (ts - (last || ts)) / 1000), dt = Math.min(0.1, rdt);
       if (low && ts - last < 1000 / 30) { schedule(); return; } last = ts; clock += dt;
       if (tween) { const k = Math.min(1, (performance.now() - tween.t0) / tween.ms), e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2; camera.position.lerpVectors(tween.p0, tween.p1, e); controls.target.lerpVectors(tween.q0, tween.q1, e); if (k >= 1) { const f = tween.done; tween = null; f?.(); } }
-      env?.update(REDUCED ? 0 : rdt); if (!REDUCED) { life?.update(rdt); } else if (life && Math.floor(clock * 2) !== Math.floor((clock - dt) * 2) && Math.floor(clock) % 3 === 0) life.update(0.02);
+      env?.update(REDUCED ? 0 : rdt); town?.update(dt); if (!REDUCED) { life?.update(rdt); } else if (life && Math.floor(clock * 2) !== Math.floor((clock - dt) * 2) && Math.floor(clock) % 3 === 0) life.update(0.02);
       if (!REDUCED) { anim.forEach((f) => f(clock, dt)); Object.entries(beacons).forEach(([id, b]) => { const s = stOf(id).status; const p = s === "active" || s === "processing" || s === "warning" || s === "failed" ? 1 + Math.sin(clock * (s === "failed" ? 9 : 3.2) + hash(id)) * 0.28 : 1; b.scale.setScalar(p); }); }
       controls.update(); renderer.render(scene, camera);
       frames.push(dt * 1000); if (frames.length > 120) { const avg = frames.reduce((a, b) => a + b, 0) / frames.length; frames = []; if (!low && !userLow && avg > 50 && !REDUCED) { lowPower = true; localStorage.setItem("jarvis_jc_low", "1"); syncLow(); applyQuality(); toast({ title: "City switched to low-power mode", body: `Frames took ${avg.toFixed(0)} ms here. Toggle it with the Low power button.` }, 8000); } }
@@ -228,23 +230,28 @@ export async function jarvisCity(root) {
     function start() { if (running) return; running = true; last = 0; audio.resume(); kick(); }
     function stop() { running = false; cancelAnimationFrame(raf); raf = 0; audio.pause(); }
     function returned() { entering = null; banner.hidden = true; if (selected && bmap[selected]) bmap[selected].userData.halo.visible = false; selected = null; tween = null; if (saved) putCam(saved); }
+    const FP = footprints(L);
     env = createEnvironment({ THREE, scene, camera, controls, cfg: cityCfg, mobile: window.matchMedia("(max-width: 820px), (pointer: coarse)").matches });
-    life = createCityLife({ THREE, scene, camera, controls, canvas, stage, L, apps, footprints: footprints(L), pos: L.pos, cfg: cityCfg, setLight: applyDaylight,
+    life = createCityLife({ THREE, scene, camera, controls, canvas, stage, L, apps, footprints: FP, pos: L.pos, cfg: cityCfg, setLight: applyDaylight,
       hooks: { onClock: (hr, ph) => { clockPill.textContent = `${String(Math.floor(hr)).padStart(2, "0")}:${String(Math.floor((hr % 1) * 60)).padStart(2, "0")} · ${ph}`; }, onSelect: () => kick() } });
+    const tops = Object.fromEntries(Object.keys(FP).map((id) => [id, FP[id].top]));
+    const bodyMats = () => [...cache.entries()].filter(([k]) => k.startsWith("body")).map(([, v]) => v);
+    town = createTown({ THREE, scene, L, footprints: FP, pos: L.pos, graph: life.sim.graph, tops, padMats, bodyMats, groundMat: ground.material, mobile });
+    town.apply(cityCfg.theme || "cyberpunk");
     applyQuality(); paintBoard(); stage.append(tip);
     canvas.jcApi = {
       ids: () => Object.keys(bmap), districts: () => L.districts.map((d) => d.id), selected: () => selected, running: () => running, entering: () => entering, status: (id) => stOf(id).status,
       beaconColor: (id) => beacons[id].material.emissive.getHex(), streams: () => streams.map((s) => s.id),
       camera: () => ({ x: camera.position.x, y: camera.position.y, z: camera.position.z, tx: controls.target.x, tz: controls.target.z, dist: camera.position.distanceTo(controls.target) }),
-      env: env.api, stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, low, pixelRatio: renderer.getPixelRatio(), traffic: life ? life.api.stats().cars : 0, tweening: !!tween }), life: life.api,
+      env: env.api, town: town.api, stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, low, pixelRatio: renderer.getPixelRatio(), traffic: life ? life.api.stats().cars : 0, tweening: !!tween }), life: life.api,
       npcClickable: (id) => { const sp = life.api.npcScreen(id); if (!sp) return null; const e = { clientX: sp.x, clientY: sp.y }, nb = pickHit(e), nn = life.pickNpc(e); return nn && nn.npc.id === id && (!nb || nn.distance < nb.distance) ? sp : null; },
       refresh: () => loadStatus(true), capture: () => { renderer.render(scene, camera); return canvas.toDataURL("image/png"); }, setCamera: (s) => putCam(s), camState,
       screenPos: (id) => { const r = canvas.getBoundingClientRect(), top = bmap[id].userData.top, b = bmap[id].position, v = new THREE.Vector3();
         for (const fy of [0.35, 0.55, 0.2, 0.75, 0.1]) for (const dx of [0, -3, 3, -5, 5]) { v.set(b.x + dx, top * fy, b.z); const q = v.clone().project(camera); if (q.z > 1 || Math.abs(q.x) > 0.97 || Math.abs(q.y) > 0.97) continue; ptr.set(q.x, q.y); ray.setFromCamera(ptr, camera); const hit = ray.intersectObjects(pickables, false)[0]; if (hit && hit.object.userData.bid === id) { const x = r.left + (q.x * 0.5 + 0.5) * r.width, y = r.top + (-q.y * 0.5 + 0.5) * r.height; if (document.elementFromPoint(x, y) === canvas) return { x, y }; } }
         return null; },
     };
-    return { canvas, life, env, resize, applyQuality, start, stop, home, flyDistrict, returned, onStatus: () => { { const bad = Object.values(status).filter((x) => x.status === "warning" || x.status === "failed").length; life.setFacts({ alert: bad > 0, alertCount: bad, agentsActive: summary.agents_active || 0 }); } Object.entries(beacons).forEach(([id, b]) => { b.material = beaconMats[stOf(id).status] || beaconMats.idle; }); buildStreams(); paintBoard(); activity = 0.5 + Math.min(1.5, Object.values(status).filter((s) => s.status === "active").length / 6); kick(); },
-      dispose: () => { stop(); life?.dispose(); env?.dispose(); audio.dispose(); ro.disconnect(); document.removeEventListener("fullscreenchange", onFs); document.removeEventListener("visibilitychange", onVis); controls.dispose();
+    return { canvas, life, env, town, resize, applyQuality, start, stop, home, flyDistrict, returned, onStatus: () => { { const bad = Object.values(status).filter((x) => x.status === "warning" || x.status === "failed").length; life.setFacts({ alert: bad > 0, alertCount: bad, agentsActive: summary.agents_active || 0 }); } Object.entries(beacons).forEach(([id, b]) => { b.material = beaconMats[stOf(id).status] || beaconMats.idle; }); buildStreams(); paintBoard(); activity = 0.5 + Math.min(1.5, Object.values(status).filter((s) => s.status === "active").length / 6); kick(); },
+      dispose: () => { stop(); life?.dispose(); env?.dispose(); town?.dispose(); audio.dispose(); ro.disconnect(); document.removeEventListener("fullscreenchange", onFs); document.removeEventListener("visibilitychange", onVis); controls.dispose();
         scene.traverse((o) => { o.geometry?.dispose?.(); const m = o.material; (Array.isArray(m) ? m : m ? [m] : []).forEach((x) => { x.map?.dispose?.(); x.emissiveMap?.dispose?.(); x.dispose?.(); }); }); disp.forEach((d) => d.dispose?.()); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); } };
   }
   if (gl) { try { scene3d = await buildScene(); } catch (e) { console.error("JARVIS City 3D failed", e); toast({ title: "3D city could not start", body: `${e.message}. Showing the building list instead.`, level: "warning" }, 9000); } }
@@ -253,7 +260,7 @@ export async function jarvisCity(root) {
   const lowBtn = btn("", () => { lowPower = !lowPower; userLow = !lowPower; localStorage.setItem("jarvis_jc_low", lowPower ? "1" : "0"); syncLow(); scene3d?.applyQuality(); }, "sm");
   function syncLow() { lowBtn.textContent = lowPower ? "Low power: on" : "Low power: off"; } syncLow();
   // ---- City 2.0 settings, optional sound and cached dialogue (the settings panel only exists when the 3D city does)
-  const onCityChange = (key) => { scene3d?.life.settingsChanged(key); if (key === "env" || key === "reset") scene3d?.env.applyPreset(cityCfg.env); if (key.startsWith("fx.") || key === "reset") scene3d?.env.applyFlags(); if (key === "sound.on" || key === "reset") applyAudio(); };
+  const onCityChange = (key) => { scene3d?.life.settingsChanged(key); if (key === "theme" || key === "reset") scene3d?.town.apply(cityCfg.theme); if (key === "env" || key === "theme" || key === "reset") scene3d?.env.applyPreset(cityCfg.env); if (key.startsWith("fx.") || key === "reset") scene3d?.env.applyFlags(); if (key === "sound.on" || key === "reset") applyAudio(); };
   function applyAudio() { if (!scene3d) return; if (cityCfg.sound.on) audio.enable(() => scene3d.life.api.audioState(), cityCfg).catch((e) => toast({ title: "Sound could not start", body: e.message, level: "warning" })); else audio.disable(); }
   async function loadDialogue() { try { const r = await get("/api/city/dialogue"); const n = scene3d?.life.addDialogue(r.conversations); aiNote.textContent = r.conversations.length ? `${r.conversations.length} AI-written conversations cached (${r.updated ? "last " + new Date(r.updated * 1000).toLocaleDateString() : ""}).` : "No AI-written dialogue cached yet."; return n; } catch { return 0; } }
   const aiNote = h("small", { class: "muted" }, "");

@@ -1,5 +1,6 @@
 // City settings – persisted per device (localStorage). Every effect can be switched on or off individually.
 import { DEFAULTS } from "./citysim.js";
+import { THEMES, themeIds, getTheme } from "./citythemes.js";
 import { h } from "./ui.js";
 
 const KEY = "jarvis_city_settings";
@@ -23,7 +24,8 @@ export function settingsPanel(cfg, onChange, { generate, aiStatus } = {}) {
     row("Max bubbles at once", range(() => cfg.maxBubbles, (v) => (cfg.maxBubbles = v), 1, 12, 1, (v) => String(v), "maxBubbles")),
     row("Vehicle traffic", range(() => cfg.traffic, (v) => (cfg.traffic = v), 0, 100, 5, (v) => `${v}%`, "traffic")),
     row("Animation quality", sel(() => cfg.quality, (v) => (cfg.quality = v), [["auto", "Auto (adapts to this laptop)"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]], "quality")),
-    row("Environment", sel(() => cfg.env, (v) => (cfg.env = v), [["night", "Futuristic night"], ["neon", "Neon midnight"], ["blue", "Atmospheric blue"], ["rain", "Rainy cyberpunk"], ["evening", "Clear futuristic evening"]], "env"), "switches live, the city keeps running"),
+    row("City theme", sel(() => cfg.theme, (v) => { cfg.theme = v; cfg.env = getTheme(v).env; }, themeIds().map((id) => [id, THEMES[id].name]), "theme"), "changes roads, buildings and lighting together – switches live"),
+    row("Environment", sel(() => cfg.env, (v) => (cfg.env = v), [["night", "Futuristic night"], ["neon", "Neon midnight"], ["blue", "Atmospheric blue"], ["rain", "Rainy cyberpunk"], ["evening", "Clear futuristic evening"]], "env"), "fine-tune the backdrop independently of the theme"),
     row("Day / night cycle", check(() => cfg.dayNight, (v) => (cfg.dayNight = v), "dayNight")),
     row("Day length", range(() => cfg.dayLength, (v) => (cfg.dayLength = v), 2, 30, 1, (v) => `${v} min`, "dayLength"), "real minutes per city day"),
     row("Time of day", range(() => Math.round(cfg.hour), (v) => (cfg.hour = v), 0, 23, 1, (v) => `${String(v).padStart(2, "0")}:00`, "hour"), "used when the cycle is off"),

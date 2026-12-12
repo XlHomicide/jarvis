@@ -3,7 +3,7 @@
 import { createDialogue } from "./citydialogue.js";
 
 export const DEFAULTS = { population: 70, speed: 1, conversation: 1, bubbles: true, thoughts: true, maxBubbles: 6, traffic: 60, quality: "auto", dayNight: true, dayLength: 8, hour: 14,
-  env: "night", fx: { pedestrians: true, vehicles: true, lights: true, screens: true, ads: true, feed: true, skyline: true, atmosphere: true, aircraft: true, rain: false }, sound: { on: false, footsteps: true, voices: true, office: true, vehicles: true, ambience: true } };
+  env: "night", theme: "cyberpunk", fx: { pedestrians: true, vehicles: true, lights: true, screens: true, ads: true, feed: true, skyline: true, atmosphere: true, aircraft: true, rain: false }, sound: { on: false, footsteps: true, voices: true, office: true, vehicles: true, ambience: true } };
 export const phaseOf = (h) => (h >= 5 && h < 12 ? "morning" : h >= 12 && h < 17.5 ? "afternoon" : h >= 17.5 && h < 21 ? "evening" : "night");
 const sstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 /** Fraction of the day staff that is on site at this hour (0.15 at night = security and operations only). */
