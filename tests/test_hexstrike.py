@@ -237,3 +237,10 @@ def test_launcher_binds_loopback_only():
     src = (__import__("pathlib").Path(__file__).resolve().parent.parent / "modules/workers/hexstrike_launch.py").read_text()
     assert 'host="127.0.0.1"' in src
     assert "0.0.0.0" not in src.split("Never 0.0.0.0")[0].replace('0.0.0.0 (all interfaces)', '')
+
+
+def test_cyber_service_status_does_not_crash():
+    """Regression: cyber_service used to reference an undefined `MID`/`manager` and raised a NameError."""
+    from agents.hexstrike_agent import cyber_service
+    result = cyber_service({"action": "status"}, None)
+    assert isinstance(result, dict)

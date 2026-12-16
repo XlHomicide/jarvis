@@ -85,7 +85,7 @@ class Mem0(Module):
 
     def check_connection(self):
         m = self.memory()
-        n = len(_results(m.get_all(user_id=USER, limit=1000)))
+        n = len(_results(m.get_all(filters={"user_id": USER}, top_k=1000)))
         return True, f"memory store ready – {n} memor{'y' if n == 1 else 'ies'}"
 
     # ------------------------------------------------------------- operations
@@ -96,10 +96,10 @@ class Mem0(Module):
         return [{"id": r.get("id"), "memory": r.get("memory"), "event": r.get("event")} for r in _results(res)]
 
     def search(self, query: str, limit: int = 8) -> list[dict]:
-        return [_fmt(r) for r in _results(self.memory().search(query, user_id=USER, limit=limit))]
+        return [_fmt(r) for r in _results(self.memory().search(query, filters={"user_id": USER}, top_k=limit))]
 
     def all(self, limit: int = 500) -> list[dict]:
-        rows = [_fmt(r) for r in _results(self.memory().get_all(user_id=USER, limit=limit))]
+        rows = [_fmt(r) for r in _results(self.memory().get_all(filters={"user_id": USER}, top_k=limit))]
         return sorted(rows, key=lambda r: r.get("updated_at") or r.get("created_at") or "", reverse=True)
 
     def update(self, mid: str, text: str) -> dict:

@@ -70,10 +70,11 @@ def cyber_remove_target(a):
                               ("moderate", f"{a.get('action', 'control')}s the local HexStrike service."),
                local_approval_only=lambda a: a.get("action") != "status")
 def cyber_service(a, ctx):
-    m = manager.get(MID)
+    from modules.manager import manager
+    m = manager.get(hexstrike.MODULE_ID)
     action = a["action"]
     if action == "status":
-        return manager.health(MID, refresh=True)
+        return manager.health(hexstrike.MODULE_ID, refresh=True)
     if not m.enabled and action in ("start", "restart"):
         m.set_enabled(True)
     return getattr(m, action)()

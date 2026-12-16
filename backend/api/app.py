@@ -94,7 +94,17 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    resp = await call_next(request)
+    try:
+        resp = await call_next(request)
+    except RuntimeError as exc:
+        if str(exc) == "No response returned.":
+            # Starlette only raises this exact message when the downstream app's task ended without
+            # sending a response and without raising its own exception – i.e. the client disconnected
+            # or aborted a streaming response mid-flight. request.is_disconnected() is checked on a
+            # best-effort basis elsewhere and can still read False in that same race, so don't gate on
+            # it here: there is nothing to add headers to either way.
+            return Response(status_code=499)
+        raise
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
@@ -477,6 +487,29 @@ def decide(aid: int, body: Decision, p: Principal = Auth):
         raise HTTPException(403, str(exc))
     except ValueError as exc:
         raise HTTPException(409, str(exc))
+
+
+@app.get("/api/approvals/autonomy")
+def approvals_autonomy_get(p: Principal = Auth):
+    from security.policy import GENERAL_AUTONOMY_LEVELS, general_autonomy_level
+    return {"level": general_autonomy_level(), "levels": GENERAL_AUTONOMY_LEVELS}
+
+
+class AutonomyLevelIn(BaseModel):
+    level: str
+
+
+@app.put("/api/approvals/autonomy")
+def approvals_autonomy_put(body: AutonomyLevelIn, p: Principal = Auth):
+    from security.policy import GENERAL_AUTONOMY_ORDER, audit, general_autonomy_level, set_general_autonomy_level
+    cur = general_autonomy_level()
+    if body.level not in GENERAL_AUTONOMY_ORDER:
+        raise HTTPException(400, f"Level must be one of {sorted(GENERAL_AUTONOMY_ORDER)}")
+    if GENERAL_AUTONOMY_ORDER[body.level] > GENERAL_AUTONOMY_ORDER[cur] and not p.is_local:
+        raise HTTPException(403, "Increasing JARVIS's approval autonomy can only be done from the desktop app.")
+    set_general_autonomy_level(body.level)
+    audit(p, "general_autonomy_level", {"from": cur, "to": body.level}, "ok", None, "security", "dangerous")
+    return {"level": body.level}
 
 
 @app.get("/api/operations")
