@@ -132,10 +132,11 @@ def _run(cid: int, kind: str, command: str, via: str, who: str) -> None:
                 if get(cid)["status"] == "cancelled":
                     return
                 ap = registry.get_approval(aid)
-                if ap["status"] != "pending":
-                    res = json.loads(ap["result"] or "{}") if ap.get("result") else {}
-                    return _finish(cid, "done" if ap["status"] == "completed" else "failed", res.get("result"), None if ap["status"] == "completed" else ("rejected on the desktop" if ap["status"] == "rejected" else res.get("error")))
-                time.sleep(1.5)
+                if ap["status"] in ("pending", "approved"):          # "approved" is transient: decide() hasn't run the tool yet
+                    time.sleep(1.5)
+                    continue
+                res = json.loads(ap["result"] or "{}") if ap.get("result") else {}
+                return _finish(cid, "done" if ap["status"] == "completed" else "failed", res.get("result"), None if ap["status"] == "completed" else ("rejected on the desktop" if ap["status"] == "rejected" else res.get("error")))
             return _finish(cid, "failed", None, "approval not granted in time")
         _finish(cid, "done" if r.get("ok") else "failed", r.get("result"), None if r.get("ok") else (r.get("error") or r.get("message")))
     except Exception as exc:
