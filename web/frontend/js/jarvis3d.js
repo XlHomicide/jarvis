@@ -9,6 +9,7 @@ import { CELL, DCOL, DORDER, RING, footprint, footprints, hash, layout } from ".
 import { createCityLife } from "./citylife.js";
 import { createCityTasks } from "./citytasks.js";
 import { createTown } from "./citytown.js";
+import { createCivicTown } from "./citybuildings.js";
 import { createEnvironment } from "./cityenv.js";
 import { loadSettings, saveSettings, settingsPanel } from "./citysettings.js";
 import { createCityAudio } from "./cityaudio.js";
@@ -70,7 +71,7 @@ export async function jarvisCity(root) {
     controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
     controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
     const disp = [], pickables = [], bmap = {}, anim = [], beacons = {}, track = (o) => { disp.push(o); return o; };
-    let life = null, env = null, town = null, tasks = null;      // City 2.0: people, traffic, bubbles (citylife.js); created once the buildings exist
+    let life = null, env = null, town = null, tasks = null, civicTown = null;      // City 2.0: people, traffic, bubbles (citylife.js); created once the buildings exist
     const cache = new Map(); const memo = (k, f) => { if (!cache.has(k)) cache.set(k, track(f())); return cache.get(k); };
 
     // sky + ground
@@ -240,21 +241,22 @@ export async function jarvisCity(root) {
     const bodyMats = () => [...cache.entries()].filter(([k]) => k.startsWith("body")).map(([, v]) => v);
     town = createTown({ THREE, scene, L, footprints: FP, pos: L.pos, graph: life.sim.graph, tops, padMats, bodyMats, groundMat: ground.material, mobile });
     town.apply(cityCfg.theme || "cyberpunk");
+    civicTown = createCivicTown({ THREE, scene, civicMap: life.sim.civicMap });
     tasks = createCityTasks({ THREE, scene, life, cfg: cityCfg });
     applyQuality(); paintBoard(); stage.append(tip);
     canvas.jcApi = {
       ids: () => Object.keys(bmap), districts: () => L.districts.map((d) => d.id), selected: () => selected, running: () => running, entering: () => entering, status: (id) => stOf(id).status,
       beaconColor: (id) => beacons[id].material.emissive.getHex(), streams: () => streams.map((s) => s.id),
       camera: () => ({ x: camera.position.x, y: camera.position.y, z: camera.position.z, tx: controls.target.x, tz: controls.target.z, dist: camera.position.distanceTo(controls.target) }),
-      env: env.api, town: town.api, tasks: tasks, stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, low, pixelRatio: renderer.getPixelRatio(), traffic: life ? life.api.stats().cars : 0, tweening: !!tween }), life: life.api,
+      env: env.api, town: town.api, civicTown: civicTown, tasks: tasks, stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, low, pixelRatio: renderer.getPixelRatio(), traffic: life ? life.api.stats().cars : 0, tweening: !!tween }), life: life.api,
       npcClickable: (id) => { const sp = life.api.npcScreen(id); if (!sp) return null; const e = { clientX: sp.x, clientY: sp.y }, nb = pickHit(e), nn = life.pickNpc(e); return nn && nn.npc.id === id && (!nb || nn.distance < nb.distance) ? sp : null; },
       refresh: () => loadStatus(true), capture: () => { renderer.render(scene, camera); return canvas.toDataURL("image/png"); }, setCamera: (s) => putCam(s), camState,
       screenPos: (id) => { const r = canvas.getBoundingClientRect(), top = bmap[id].userData.top, b = bmap[id].position, v = new THREE.Vector3();
         for (const fy of [0.35, 0.55, 0.2, 0.75, 0.1]) for (const dx of [0, -3, 3, -5, 5]) { v.set(b.x + dx, top * fy, b.z); const q = v.clone().project(camera); if (q.z > 1 || Math.abs(q.x) > 0.97 || Math.abs(q.y) > 0.97) continue; ptr.set(q.x, q.y); ray.setFromCamera(ptr, camera); const hit = ray.intersectObjects(pickables, false)[0]; if (hit && hit.object.userData.bid === id) { const x = r.left + (q.x * 0.5 + 0.5) * r.width, y = r.top + (-q.y * 0.5 + 0.5) * r.height; if (document.elementFromPoint(x, y) === canvas) return { x, y }; } }
         return null; },
     };
-    return { canvas, life, env, town, tasks, resize, applyQuality, start, stop, home, flyDistrict, returned, onStatus: () => { { const bad = Object.values(status).filter((x) => x.status === "warning" || x.status === "failed").length; life.setFacts({ alert: bad > 0, alertCount: bad, agentsActive: summary.agents_active || 0 }); } Object.entries(beacons).forEach(([id, b]) => { b.material = beaconMats[stOf(id).status] || beaconMats.idle; }); buildStreams(); paintBoard(); activity = 0.5 + Math.min(1.5, Object.values(status).filter((s) => s.status === "active").length / 6); kick(); },
-      dispose: () => { stop(); life?.dispose(); env?.dispose(); town?.dispose(); tasks?.dispose(); audio.dispose(); ro.disconnect(); document.removeEventListener("fullscreenchange", onFs); document.removeEventListener("visibilitychange", onVis); controls.dispose();
+    return { canvas, life, env, town, civicTown, tasks, resize, applyQuality, start, stop, home, flyDistrict, returned, onStatus: () => { { const bad = Object.values(status).filter((x) => x.status === "warning" || x.status === "failed").length; life.setFacts({ alert: bad > 0, alertCount: bad, agentsActive: summary.agents_active || 0 }); } Object.entries(beacons).forEach(([id, b]) => { b.material = beaconMats[stOf(id).status] || beaconMats.idle; }); buildStreams(); paintBoard(); activity = 0.5 + Math.min(1.5, Object.values(status).filter((s) => s.status === "active").length / 6); kick(); },
+      dispose: () => { stop(); life?.dispose(); env?.dispose(); town?.dispose(); civicTown?.dispose(); tasks?.dispose(); audio.dispose(); ro.disconnect(); document.removeEventListener("fullscreenchange", onFs); document.removeEventListener("visibilitychange", onVis); controls.dispose();
         scene.traverse((o) => { o.geometry?.dispose?.(); const m = o.material; (Array.isArray(m) ? m : m ? [m] : []).forEach((x) => { x.map?.dispose?.(); x.emissiveMap?.dispose?.(); x.dispose?.(); }); }); disp.forEach((d) => d.dispose?.()); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); } };
   }
   if (gl) { try { scene3d = await buildScene(); } catch (e) { console.error("JARVIS City 3D failed", e); toast({ title: "3D city could not start", body: `${e.message}. Showing the building list instead.`, level: "warning" }, 9000); } }
@@ -263,7 +265,7 @@ export async function jarvisCity(root) {
   const lowBtn = btn("", () => { lowPower = !lowPower; userLow = !lowPower; localStorage.setItem("jarvis_jc_low", lowPower ? "1" : "0"); syncLow(); scene3d?.applyQuality(); }, "sm");
   function syncLow() { lowBtn.textContent = lowPower ? "Low power: on" : "Low power: off"; } syncLow();
   // ---- City 2.0 settings, optional sound and cached dialogue (the settings panel only exists when the 3D city does)
-  const onCityChange = (key) => { scene3d?.life.settingsChanged(key); if (key === "theme" || key === "reset") scene3d?.town.apply(cityCfg.theme); if (key === "env" || key === "theme" || key === "reset") scene3d?.env.applyPreset(cityCfg.env); if (key.startsWith("fx.") || key === "reset") scene3d?.env.applyFlags(); if (key === "sound.on" || key === "reset") applyAudio(); };
+  const onCityChange = (key) => { scene3d?.life.settingsChanged(key); if (key === "theme" || key === "reset") { scene3d?.town.apply(cityCfg.theme); scene3d?.civicTown.apply(cityCfg.theme); } if (key === "env" || key === "theme" || key === "reset") scene3d?.env.applyPreset(cityCfg.env); if (key.startsWith("fx.") || key === "reset") scene3d?.env.applyFlags(); if (key === "sound.on" || key === "reset") applyAudio(); };
   function applyAudio() { if (!scene3d) return; if (cityCfg.sound.on) audio.enable(() => scene3d.life.api.audioState(), cityCfg).catch((e) => toast({ title: "Sound could not start", body: e.message, level: "warning" })); else audio.disable(); }
   async function loadDialogue() { try { const r = await get("/api/city/dialogue"); const n = scene3d?.life.addDialogue(r.conversations); aiNote.textContent = r.conversations.length ? `${r.conversations.length} AI-written conversations cached (${r.updated ? "last " + new Date(r.updated * 1000).toLocaleDateString() : ""}).` : "No AI-written dialogue cached yet."; return n; } catch { return 0; } }
   const aiNote = h("small", { class: "muted" }, "");

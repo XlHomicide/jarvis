@@ -1,6 +1,8 @@
 // City simulation – NPCs, pathfinding, conversations, events and the day/night clock for JARVIS City. Pure logic (no DOM, no renderer), so it can be
 // tested headlessly; jarvis3d.js + citychars.js draw it. Environmental simulation only: NPC dialogue is text for speech bubbles and can never run a command.
 import { createDialogue } from "./citydialogue.js";
+import { buildCivicMap } from "./citymap.js";
+import { extendGraph } from "./citywalk.js";
 
 export const DEFAULTS = { population: 70, speed: 1, conversation: 1, bubbles: true, thoughts: true, maxBubbles: 6, traffic: 60, quality: "auto", dayNight: true, dayLength: 8, hour: 14,
   env: "night", theme: "cyberpunk", fx: { pedestrians: true, vehicles: true, lights: true, screens: true, ads: true, feed: true, skyline: true, atmosphere: true, aircraft: true, rain: false }, sound: { on: false, footsteps: true, voices: true, office: true, vehicles: true, ambience: true } };
@@ -92,6 +94,8 @@ export function createSim({ districts, pos, footprints, names = {}, districtOf =
   let seed = 1234567; const rng = rngIn || (() => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296));
   const cfg = { ...DEFAULTS, ...config, fx: { ...DEFAULTS.fx, ...(config.fx || {}) }, sound: { ...DEFAULTS.sound, ...(config.sound || {}) } };
   const g = buildGraph({ districts, pos, footprints, cell });
+  const civicMap = buildCivicMap({ districts, pos });
+  const civic = extendGraph(g, civicMap, { rng });
   const dialogue = createDialogue({ rng, config: { frequency: cfg.conversation } });
   const ids = Object.keys(pos);
   const S = { time: 0, hour: cfg.hour, day: 0, npcs: [], convos: [], bubbles: [], feed: [], listeners: [], facts, stats: { conversations: 0, thoughts: 0, events: 0, spawned: 0, lines: 0 }, firedKey: new Set(), selected: null, nextRandom: 60 };
@@ -301,7 +305,7 @@ export function createSim({ districts, pos, footprints, names = {}, districtOf =
 
   buildRoster(cfg.population);
   return {
-    cfg, graph: g, dialogue, state: S, get npcs() { return S.npcs; }, get hour() { return S.hour; }, update, setHour, setPopulation(n) { cfg.population = n; const old = S.npcs; buildRoster(n); for (const o of old) if (o.present) { /* roster rebuilt: previous NPCs leave instantly */ } setHour(S.hour); },
+    cfg, graph: g, civicMap, civic, dialogue, state: S, get npcs() { return S.npcs; }, get hour() { return S.hour; }, update, setHour, setPopulation(n) { cfg.population = n; const old = S.npcs; buildRoster(n); for (const o of old) if (o.present) { /* roster rebuilt: previous NPCs leave instantly */ } setHour(S.hour); },
     lightState, lights: g.spokes.map((s) => ({ si: s.si, node: g.nodes[s.node], dir: s.dir })), on(fn) { S.listeners.push(fn); return () => { S.listeners = S.listeners.filter((f) => f !== fn); }; }, setFacts(f) { Object.assign(S.facts, f); },
     announce, dispatch, activeBubbles: () => S.bubbles.filter((b) => S.time >= b.start && S.time < b.until), nodeAt, maintenanceOp,
     phase: () => phaseOf(S.hour), daylight: () => daylight(S.hour), occupancy: (id) => S.byBuilding[id] || 0,
