@@ -19,10 +19,36 @@ import re
 import shlex
 from typing import Any
 
+from backend.services import kv
 from database.db import db, now
 from security.auth import Principal
 
 RISK_ORDER = {"safe": 0, "moderate": 1, "dangerous": 2, "forbidden": 3}
+
+# General command-approval autonomy (distinct from evolution.autonomy, which only governs JARVIS's
+# self-development engine). Levels only ever affect "moderate" (reversible) actions. "dangerous" and
+# "forbidden" always require explicit owner approval at every level – no level can waive that.
+GENERAL_AUTONOMY_LEVELS = {
+    "supervised": "Ask before a moderate action from a remote device (the original, most cautious behaviour).",
+    "autonomous": "Run moderate (reversible) actions immediately from any device, without asking first. "
+                  "Dangerous actions (shell commands, installs, deletions, privilege escalation, financial "
+                  "operations, credentials, security settings) still always need your approval.",
+    "full_autonomy": "Same as Autonomous. There is deliberately no level that waives approval for dangerous "
+                      "actions – that floor is not configurable.",
+}
+GENERAL_AUTONOMY_ORDER = {"supervised": 0, "autonomous": 1, "full_autonomy": 2}
+
+
+def general_autonomy_level() -> str:
+    lvl = kv.get("general_autonomy_level", "supervised")
+    return lvl if lvl in GENERAL_AUTONOMY_LEVELS else "supervised"
+
+
+def set_general_autonomy_level(level: str) -> str:
+    if level not in GENERAL_AUTONOMY_LEVELS:
+        raise ValueError(f"Level must be one of {sorted(GENERAL_AUTONOMY_LEVELS)}")
+    kv.set("general_autonomy_level", level)
+    return level
 
 # Commands that may run without approval from the desktop (read-only diagnostics).
 READONLY_COMMANDS = {
@@ -79,8 +105,10 @@ def needs_approval(risk: str, principal: Principal) -> bool:
     if risk == "safe":
         return False
     if risk == "moderate":
+        if general_autonomy_level() in ("autonomous", "full_autonomy"):
+            return False
         return not principal.is_local
-    return True  # dangerous (forbidden never reaches execution)
+    return True  # dangerous (forbidden never reaches execution) – no autonomy level waives this
 
 
 def audit(principal: Principal, action: str, params: dict[str, Any] | None, status: str,

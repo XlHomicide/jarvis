@@ -149,6 +149,14 @@ class Registry:
             return {"ok": False, "pending_approval": True, "approval_id": aid,
                     "message": f"This action needs the owner's approval (request #{aid}). {reason}"}
 
+        if not approved and risk == "moderate" and not principal.is_local:
+            # under "supervised" this would have needed approval; the owner's autonomy level waived it
+            from backend.services.notifications import notify
+            from security.policy import general_autonomy_level
+            notify("Auto-approved by JARVIS",
+                   f"{tool.agent} agent ran {name} automatically ({general_autonomy_level()} mode): {_brief(args)}",
+                   level="info", category="autonomy")
+
         return self._run(tool, args, ToolContext(principal, conversation_id), risk)
 
     # ---- agent pause / resume (a real switch: a paused agent's tools are hidden from the AI and refused)

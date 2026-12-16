@@ -97,6 +97,21 @@ def test_root_and_sensitive_installs_are_desktop_approval_only():
         assert rc.requires_local({"command": cmd}), cmd
     for cmd in ("ls -la", "pseudo-tool", "echo sudoku"):
         assert not rc.requires_local({"command": cmd}), cmd
+
+
+def test_moderate_remote_auto_approved_and_surfaced_at_full_autonomy(remote, monkeypatch):
+    from security.policy import set_general_autonomy_level
+    import backend.services.notifications as notifications
+    calls = []
+    monkeypatch.setattr(notifications, "notify", lambda *a, **k: calls.append((a, k)))
+    set_general_autonomy_level("full_autonomy")
+    try:
+        r, tool_calls = make()
+        res = r.execute("mod", {}, remote)
+        assert res["ok"] and tool_calls == ["mod"]
+        assert any(k.get("category") == "autonomy" for _, k in calls)
+    finally:
+        set_general_autonomy_level("supervised")
     inst = registry.tools["install_extension"]
     assert inst.requires_local({"extension_id": "website-monitor", "source": "library"})   # network permission
     assert not inst.requires_local({"extension_id": "system-uptime", "source": "library"})  # read-only
