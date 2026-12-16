@@ -88,6 +88,34 @@ class Mem0(Module):
         n = len(_results(m.get_all(filters={"user_id": USER}, top_k=1000)))
         return True, f"memory store ready – {n} memor{'y' if n == 1 else 'ies'}"
 
+    def shutdown(self) -> None:
+        """Close the local Qdrant client(s) *before* interpreter shutdown, so Python's own atexit teardown
+        doesn't call their __del__ on a half-torn-down interpreter (logged every restart as "Exception
+        ignored while calling deallocator ... ImportError: sys.meta_path is None"). Best-effort and bounded:
+        if a background health check is mid-flight holding the lock (memory() can block on a slow Qdrant
+        init), give up quickly rather than risk delaying shutdown into systemd's SIGKILL timeout - a skipped
+        close() here only brings back the cosmetic log line this exists to avoid, never data loss."""
+        if not self._lock.acquire(timeout=3):
+            log.warning("mem0 shutdown: lock busy (a health check is probably mid-flight), skipping cleanup")
+            return
+        try:
+            mem, self._mem, self._sig = self._mem, None, None
+        finally:
+            self._lock.release()
+        if mem is None:
+            return
+        for store in (getattr(mem, "vector_store", None), getattr(mem, "_telemetry_vector_store", None)):
+            client = getattr(store, "client", None)
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+        try:
+            mem.close()
+        except Exception:
+            pass
+
     # ------------------------------------------------------------- operations
     def add(self, messages, infer: bool = True, metadata: dict | None = None) -> list[dict]:
         if isinstance(messages, str):

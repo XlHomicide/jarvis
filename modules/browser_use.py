@@ -84,16 +84,27 @@ class BrowserUse(Module):
                                "BH_RUNTIME_DIR": "/tmp/bh", **(env or {})}, chdir=workspace)
 
     def check_connection(self):
-        """The worker can import browser-use and launch Chromium inside the sandbox (no website contacted)."""
+        """The worker can import browser-use and launch Chromium inside the sandbox (no website contacted).
+
+        On this hardware (no GPU, 4 threads) a cold Chromium start can occasionally miss browser-use's own
+        30s "DevTools port" wait under CPU contention from something else entirely (another install, another
+        agent's test run) even though the browser itself is fine - confirmed by the next scheduled check
+        (every deep_check_ttl) almost always succeeding. Retry once before reporting a failure; a second,
+        back-to-back miss is treated as a real problem, not swallowed."""
         code = ("import asyncio,os,sys\nos.makedirs('/tmp/bh',mode=0o700,exist_ok=True)\nfrom browser_use import Browser\n"
                 "async def m():\n b=Browser('chromium',executable_path=sys.argv[1],headless=True,user_data_dir=sys.argv[2])\n"
                 " await b.start()\n await b.kill()\nasyncio.run(m());print('ok')")
         ws = HOME / "profile-check"
-        p = subprocess.run(self._sandbox(ws) + [str(module_python(self.id)), "-I", "-c", code, _browser(), str(ws / "profile")],
-                           capture_output=True, text=True, timeout=120)
-        if p.returncode or "ok" not in p.stdout:
-            raise ModuleError("browser launch failed: " + (p.stderr or p.stdout).strip()[-400:])
-        return True, f"browser-use {self.version()} launched {os.path.basename(_browser())} headless in the sandbox"
+        last_err = None
+        for attempt in range(2):
+            p = subprocess.run(self._sandbox(ws) + [str(module_python(self.id)), "-I", "-c", code, _browser(), str(ws / "profile")],
+                               capture_output=True, text=True, timeout=120)
+            if not p.returncode and "ok" in p.stdout:
+                return True, f"browser-use {self.version()} launched {os.path.basename(_browser())} headless in the sandbox"
+            last_err = (p.stderr or p.stdout).strip()[-400:]
+            if attempt == 0 and "DevTools port" not in last_err:
+                break   # only the known transient timing failure gets a second try
+        raise ModuleError("browser launch failed: " + last_err)
 
     def run_task(self, task: str, mode: str = "read", files: list[str] | None = None, max_steps: int | None = None) -> dict:
         from core import config

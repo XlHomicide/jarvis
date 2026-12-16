@@ -85,6 +85,11 @@ async def lifespan(app: FastAPI):
     yield
     log.info("JARVIS core shutting down")
     await scheduler.stop()
+    try:
+        from modules.manager import manager as _modules
+        _modules.get("mem0").shutdown()
+    except Exception:
+        log.exception("mem0 shutdown failed")
     db.close()
 
 
