@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 
 from backend.api.app import local_only, principal
+from backend.services import kv
 from core import city
 from core.orchestration.registry import registry
 from security.auth import Principal
@@ -66,3 +69,19 @@ def resume(key: str, p: Principal = Depends(local_only)):
         raise HTTPException(404, str(exc))
     audit(p, "agent.resume", {"agent": key}, "ok", None, "system", "moderate")
     return {"agent": key, "paused": False}
+
+
+class CitySettingsIn(BaseModel):
+    settings: dict[str, Any]
+
+
+@router.get("/settings")
+def get_city_settings(p: Principal = Auth):
+    """City settings as last saved from *any* device (own-user preference, not secret)."""
+    return {"settings": kv.get("city_settings", None)}
+
+
+@router.put("/settings")
+def put_city_settings(body: CitySettingsIn, p: Principal = Auth):
+    kv.set("city_settings", body.settings)
+    return {"ok": True}

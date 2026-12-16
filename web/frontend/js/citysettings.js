@@ -1,11 +1,26 @@
-// City settings – persisted per device (localStorage). Every effect can be switched on or off individually.
+// City settings – cached per device (localStorage) for an instant synchronous read, and backed up to the
+// JARVIS core (/api/city/settings) so the same preferences follow the owner to another browser or device.
+// Every effect can be switched on or off individually.
+import { get, put } from "./api.js";
 import { DEFAULTS } from "./citysim.js";
 import { THEMES, themeIds, getTheme } from "./citythemes.js";
 import { h } from "./ui.js";
 
 const KEY = "jarvis_city_settings";
 export function loadSettings() { try { const s = JSON.parse(localStorage.getItem(KEY) || "{}"); return { ...DEFAULTS, ...s, fx: { ...DEFAULTS.fx, ...(s.fx || {}) }, sound: { ...DEFAULTS.sound, ...(s.sound || {}), on: false } }; } catch { return { ...DEFAULTS }; } }   // sound is never on at start-up
-export function saveSettings(cfg) { localStorage.setItem(KEY, JSON.stringify({ ...cfg, sound: { ...cfg.sound, on: false } })); }
+export function saveSettings(cfg) {
+  localStorage.setItem(KEY, JSON.stringify({ ...cfg, sound: { ...cfg.sound, on: false } }));
+  put("/api/city/settings", { settings: cfg }).catch(() => {});       // best-effort cross-device backup
+}
+
+/** Pull the backend's copy (if any) into the local cache *before* loadSettings() is called, so a device that
+ * has never had this saved locally (a new browser, a reinstalled PWA) still starts with the owner's settings. */
+export async function syncSettingsFromBackend() {
+  try {
+    const { settings } = await get("/api/city/settings");
+    if (settings && typeof settings === "object") localStorage.setItem(KEY, JSON.stringify(settings));
+  } catch { /* offline or not logged in yet – keep whatever is cached locally */ }
+}
 
 /** Settings panel. `cfg` is mutated in place; `onChange(key)` tells the city what to apply. */
 export function settingsPanel(cfg, onChange, { generate, aiStatus } = {}) {

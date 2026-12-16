@@ -11,7 +11,7 @@ import { createCityTasks } from "./citytasks.js";
 import { createTown } from "./citytown.js";
 import { createCivicTown } from "./citybuildings.js";
 import { createEnvironment } from "./cityenv.js";
-import { loadSettings, saveSettings, settingsPanel } from "./citysettings.js";
+import { loadSettings, saveSettings, settingsPanel, syncSettingsFromBackend } from "./citysettings.js";
 import { createCityAudio } from "./cityaudio.js";
 import { createCityAssistant } from "./cityassistant.js";
 import { post } from "./api.js";
@@ -26,7 +26,8 @@ const webglOK = () => { try { const c = document.createElement("canvas"); return
 export const enter = (route) => { location.hash = `#/${route}`; };
 
 export async function jarvisCity(root) {
-  const apps = (await get("/api/ui/apps").catch(() => [])).filter((a) => a.building && (isDesktop || !a.desktop_only));
+  const [appsRes] = await Promise.all([get("/api/ui/apps").catch(() => []), syncSettingsFromBackend()]);
+  const apps = appsRes.filter((a) => a.building && (isDesktop || !a.desktop_only));
   if (!apps.length) { root.append(h("div", { class: "banner err" }, "The navigation configuration could not be loaded from the JARVIS core.")); return; }
   const byId = Object.fromEntries(apps.map((a) => [a.id, a])), L = layout(apps);
   let status = {}, summary = {}, selected = null, hoveredId = null, entering = null, scene3d = null, userLow = false;
