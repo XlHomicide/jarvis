@@ -3,7 +3,10 @@
 // Colours are baked as vertex colours; facade UVs are measured in metres so every storey and bay lines up on every building.
 export const TILE_W = 16, TILE_H = 7.2;                     // world size of one facade texture tile (4 bays × 2 storeys)
 
-export function createBatcher() {
+/** opts.ao: bake a cheap contact-AO approximation into the vertex colours of vertical faces (darker near the
+ * ground, fading out by opts.aoHeight) instead of a real-time SSAO pass – zero runtime cost, Ultra-tier only. */
+export function createBatcher(opts = {}) {
+  const ao = !!opts.ao, aoHeight = opts.aoHeight ?? 2.4, aoMin = opts.aoMin ?? 0.55;
   const slots = {}; let ox = 0, oy = 0, oz = 0, cs = 1, sn = 0, uOff = 0;
   const S = (n) => (slots[n] ||= { p: [], n: [], c: [], u: [], i: [], tris: 0 });
   const tx = (x, z) => x * cs + z * sn + ox, tz = (x, z) => -x * sn + z * cs + oz;                  // rotation about Y (same convention as THREE)
@@ -12,7 +15,10 @@ export function createBatcher() {
   /** One planar polygon (3 or 4 points, counter-clockwise seen from the normal side). uv: per-point [u, v] or null. */
   function poly(name, pts, nrm, color, uvs) {
     const s = S(name), base = s.p.length / 3, [r, g, b] = rgb(color), [a, bb, c] = [nx(nrm[0], nrm[2]), nrm[1], nz(nrm[0], nrm[2])];
-    pts.forEach((q, k) => { s.p.push(tx(q[0], q[2]), q[1] + oy, tz(q[0], q[2])); s.n.push(a, bb, c); s.c.push(r, g, b); const t = uvs ? uvs[k] : [0, 0]; s.u.push(t[0], t[1]); });
+    const vertical = ao && Math.abs(bb) < 0.5;                                                      // only darken walls, never floors/roofs
+    pts.forEach((q, k) => { s.p.push(tx(q[0], q[2]), q[1] + oy, tz(q[0], q[2])); s.n.push(a, bb, c);
+      const f = vertical ? aoMin + (1 - aoMin) * Math.min(1, Math.max(0, q[1]) / aoHeight) : 1; s.c.push(r * f, g * f, b * f);
+      const t = uvs ? uvs[k] : [0, 0]; s.u.push(t[0], t[1]); });
     s.i.push(base, base + 1, base + 2); s.tris++; if (pts.length === 4) { s.i.push(base, base + 2, base + 3); s.tris++; }
   }
   const uvOf = (u, v) => [u / TILE_W + uOff, v / TILE_H];

@@ -10,7 +10,7 @@ import { createCityLife } from "./citylife.js";
 import { createCityTasks } from "./citytasks.js";
 import { createTown } from "./citytown.js";
 import { createCivicTown } from "./citybuildings.js";
-import { createEnvironment } from "./cityenv.js";
+import { createEnvironment, PRESETS as ENV_PRESETS } from "./cityenv.js";
 import { loadSettings, saveSettings, settingsPanel, syncSettingsFromBackend } from "./citysettings.js";
 import { createCityAudio } from "./cityaudio.js";
 import { createCityAssistant } from "./cityassistant.js";
@@ -85,6 +85,34 @@ export async function jarvisCity(root) {
     const ground = new THREE.Mesh(track(new THREE.PlaneGeometry(900, 900)), track(new THREE.MeshStandardMaterial({ map: gt, emissiveMap: gt, emissive: 0xffffff, emissiveIntensity: 0.5, roughness: 0.9 }))); ground.rotation.x = -Math.PI / 2; ground.position.y = -0.05; scene.add(ground);
     const amb = new THREE.AmbientLight(0x6a5cff, 0.6), hemi = new THREE.HemisphereLight(0x8a6bff, 0x0c1c55, 0.75); scene.add(amb, hemi);
     const lights = [[0x27d7ff, 0, 40, 0, 2600], [0xff4fd8, -140, 40, 100, 1900], [0x8a5cff, 140, 40, -100, 1900]].map(([c, x, y, z, i]) => { const l = new THREE.PointLight(c, i, 260, 1.5); l.userData.base = i; l.position.set(x, y, z); scene.add(l); return l; });
+
+    // Ultra tier only (opt-in, hard-warned in citysettings.js): a real shadow-casting sun, a one-time static
+    // reflection env map for glass, and baked AO (the AO itself lives in citygeom.js/citybuildings.js).
+    let ultra = cityCfg.quality === "ultra";
+    const sun = new THREE.DirectionalLight(0xfff2d8, 0); sun.position.set(130, 190, 95); sun.target.position.set(0, 0, 0);
+    sun.shadow.mapSize.set(1024, 1024); sun.shadow.bias = -0.0015;
+    Object.assign(sun.shadow.camera, { near: 10, far: 420, left: -160, right: 160, top: 160, bottom: -160 });
+    scene.add(sun, sun.target);
+    // A real per-frame live reflection (CubeCamera), or even baking the dense live scene into one with
+    // PMREMGenerator.fromScene, measured several real seconds of main-thread stall here – instead this builds a
+    // tiny hand-painted cube texture (six 4×4 canvases, no render-to-texture pass at all) from the current
+    // theme's own sky colours, so it's effectively free and still gives glass a believable tinted reflection.
+    let envTex = null;
+    function buildEnvCube() {
+      const P = ENV_PRESETS[cityCfg.env] || ENV_PRESETS.night, top = new THREE.Color(P.top), hor = new THREE.Color(P.hor), bot = new THREE.Color(0x05050a);
+      const mk = (c) => { const cv = document.createElement("canvas"); cv.width = cv.height = 4; cv.getContext("2d").fillStyle = "#" + c.getHexString(); cv.getContext("2d").fillRect(0, 0, 4, 4); return cv; };
+      const t = track(new THREE.CubeTexture([mk(hor), mk(hor), mk(top), mk(bot), mk(hor), mk(hor)])); t.needsUpdate = true; t.colorSpace = THREE.SRGBColorSpace; return t;
+    }
+    function bakeEnvMap() { envTex = buildEnvCube(); scene.environment = envTex; civicTown?.setEnvMap(envTex); }
+    function clearEnvMap() { envTex = null; scene.environment = null; civicTown?.setEnvMap(null); }
+    function applyUltra(v) {
+      ultra = !!v; renderer.shadowMap.enabled = ultra; renderer.shadowMap.type = THREE.PCFShadowMap;
+      sun.intensity = ultra ? 1.1 : 0; sun.castShadow = ultra; ground.receiveShadow = ultra; kick();
+      // rebuilding the civic town (AO baked in) is the one step with real cost – deferred past this click/tick
+      // so the modal closing and this toast aren't delayed by it, with a wide margin on a slow GPU.
+      if (ultra) toast({ title: "Turning on Ultra graphics…", body: "Baking shadows and reflections." }, 4000);
+      setTimeout(() => { civicTown?.setUltra(ultra); if (ultra) bakeEnvMap(); else clearEnvMap(); kick(); }, 0);
+    }
 
     // materials / textures
     const winTex = (color) => memo(`win${color}`, () => { const c = document.createElement("canvas"); c.width = 64; c.height = 128; const x = c.getContext("2d"); x.fillStyle = "#05051a"; x.fillRect(0, 0, 64, 128); const col = hex(color), r = (() => { let s = color; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); })();
@@ -182,7 +210,9 @@ export async function jarvisCity(root) {
       if (Math.abs(f - skyF) > 0.02) { skyF = f; const c = sk.getContext("2d"), gr = c.createLinearGradient(0, 0, 0, 256); gr.addColorStop(0, mix("#04010f", "#16226e", f)); gr.addColorStop(0.5, mix("#1a0a40", "#5a34a8", f)); gr.addColorStop(0.85, mix("#3a1670", "#7a4ad0", f)); gr.addColorStop(1, mix("#0d2562", "#2f86d6", f)); c.fillStyle = gr; c.fillRect(0, 0, 4, 256); skyTex.needsUpdate = true; }
       env?.setLight(f); amb.intensity = 0.34 + 0.28 * f; hemi.intensity = 0.45 + 0.3 * f; lights.forEach((l) => { l.intensity = l.userData.base * (1.3 - 0.55 * f); });
       for (const [k, m] of cache) { if (k.startsWith("body")) m.emissiveIntensity = 0.75 + (1 - f) * 1.15; }
-      ground.material.emissiveIntensity = 0.3 + (1 - f) * 0.3; stars.visible = false; renderer.toneMappingExposure = 1.15 + f * 0.08; kick();
+      ground.material.emissiveIntensity = 0.3 + (1 - f) * 0.3; stars.visible = false; renderer.toneMappingExposure = 1.15 + f * 0.08;
+      if (ultra) { const ang = (0.15 + f * 0.7) * Math.PI; sun.position.set(Math.cos(ang) * 160, 60 + Math.sin(ang) * 160, 95); sun.intensity = 0.4 + f * 0.9; }
+      kick();
     }
 
     // quality, size, loop
@@ -208,7 +238,9 @@ export async function jarvisCity(root) {
       env?.update(REDUCED ? 0 : rdt); town?.update(dt); tasks?.update(); if (!REDUCED) { life?.update(rdt); } else if (life && Math.floor(clock * 2) !== Math.floor((clock - dt) * 2) && Math.floor(clock) % 3 === 0) life.update(0.02);
       if (!REDUCED) { anim.forEach((f) => f(clock, dt)); Object.entries(beacons).forEach(([id, b]) => { const s = stOf(id).status; const p = s === "active" || s === "processing" || s === "warning" || s === "failed" ? 1 + Math.sin(clock * (s === "failed" ? 9 : 3.2) + hash(id)) * 0.28 : 1; b.scale.setScalar(p); }); }
       controls.update(); renderer.render(scene, camera);
-      frames.push(dt * 1000); if (frames.length > 120) { const avg = frames.reduce((a, b) => a + b, 0) / frames.length; frames = []; if (!low && !userLow && avg > 50 && !REDUCED) { lowPower = true; localStorage.setItem("jarvis_jc_low", "1"); syncLow(); applyQuality(); toast({ title: "City switched to low-power mode", body: `Frames took ${avg.toFixed(0)} ms here. Toggle it with the Low power button.` }, 8000); } }
+      frames.push(dt * 1000); if (frames.length > 120) { const avg = frames.reduce((a, b) => a + b, 0) / frames.length; frames = [];
+        if (ultra && avg > 60 && !REDUCED) { cityCfg.quality = "high"; saveSettings(cityCfg); applyUltra(false); const qsel = settingsBox?.querySelector?.("#cs-quality"); if (qsel) qsel.value = "high"; toast({ title: "Ultra graphics turned off", body: `Frames took ${avg.toFixed(0)} ms with Ultra on here, so the city switched back to High to keep things smooth.` }, 9000); }
+        else if (!low && !userLow && avg > 50 && !REDUCED) { lowPower = true; localStorage.setItem("jarvis_jc_low", "1"); syncLow(); applyQuality(); toast({ title: "City switched to low-power mode", body: `Frames took ${avg.toFixed(0)} ms here. Toggle it with the Low power button.` }, 8000); } }
       schedule();
     }
     function schedule() { if (!raf && running && !document.hidden) raf = requestAnimationFrame(frame); }
@@ -244,19 +276,19 @@ export async function jarvisCity(root) {
     town.apply(cityCfg.theme || "cyberpunk");
     civicTown = createCivicTown({ THREE, scene, civicMap: life.sim.civicMap });
     tasks = createCityTasks({ THREE, scene, life, cfg: cityCfg });
-    applyQuality(); paintBoard(); stage.append(tip);
+    applyQuality(); applyUltra(ultra); paintBoard(); stage.append(tip);
     canvas.jcApi = {
       ids: () => Object.keys(bmap), districts: () => L.districts.map((d) => d.id), selected: () => selected, running: () => running, entering: () => entering, status: (id) => stOf(id).status,
       beaconColor: (id) => beacons[id].material.emissive.getHex(), streams: () => streams.map((s) => s.id),
       camera: () => ({ x: camera.position.x, y: camera.position.y, z: camera.position.z, tx: controls.target.x, tz: controls.target.z, dist: camera.position.distanceTo(controls.target) }),
-      env: env.api, town: town.api, civicTown: civicTown, tasks: tasks, stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, low, pixelRatio: renderer.getPixelRatio(), traffic: life ? life.api.stats().cars : 0, tweening: !!tween }), life: life.api,
+      env: env.api, town: town.api, civicTown: civicTown, tasks: tasks, stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, low, pixelRatio: renderer.getPixelRatio(), traffic: life ? life.api.stats().cars : 0, tweening: !!tween, ultra, shadows: renderer.shadowMap.enabled, envMap: !!scene.environment }), life: life.api,
       npcClickable: (id) => { const sp = life.api.npcScreen(id); if (!sp) return null; const e = { clientX: sp.x, clientY: sp.y }, nb = pickHit(e), nn = life.pickNpc(e); return nn && nn.npc.id === id && (!nb || nn.distance < nb.distance) ? sp : null; },
       refresh: () => loadStatus(true), capture: () => { renderer.render(scene, camera); return canvas.toDataURL("image/png"); }, setCamera: (s) => putCam(s), camState,
       screenPos: (id) => { const r = canvas.getBoundingClientRect(), top = bmap[id].userData.top, b = bmap[id].position, v = new THREE.Vector3();
         for (const fy of [0.35, 0.55, 0.2, 0.75, 0.1]) for (const dx of [0, -3, 3, -5, 5]) { v.set(b.x + dx, top * fy, b.z); const q = v.clone().project(camera); if (q.z > 1 || Math.abs(q.x) > 0.97 || Math.abs(q.y) > 0.97) continue; ptr.set(q.x, q.y); ray.setFromCamera(ptr, camera); const hit = ray.intersectObjects(pickables, false)[0]; if (hit && hit.object.userData.bid === id) { const x = r.left + (q.x * 0.5 + 0.5) * r.width, y = r.top + (-q.y * 0.5 + 0.5) * r.height; if (document.elementFromPoint(x, y) === canvas) return { x, y }; } }
         return null; },
     };
-    return { canvas, life, env, town, civicTown, tasks, resize, applyQuality, start, stop, home, flyDistrict, returned, onStatus: () => { { const bad = Object.values(status).filter((x) => x.status === "warning" || x.status === "failed").length; life.setFacts({ alert: bad > 0, alertCount: bad, agentsActive: summary.agents_active || 0 }); } Object.entries(beacons).forEach(([id, b]) => { b.material = beaconMats[stOf(id).status] || beaconMats.idle; }); buildStreams(); paintBoard(); activity = 0.5 + Math.min(1.5, Object.values(status).filter((s) => s.status === "active").length / 6); kick(); },
+    return { canvas, life, env, town, civicTown, tasks, resize, applyQuality, applyUltra, start, stop, home, flyDistrict, returned, onStatus: () => { { const bad = Object.values(status).filter((x) => x.status === "warning" || x.status === "failed").length; life.setFacts({ alert: bad > 0, alertCount: bad, agentsActive: summary.agents_active || 0 }); } Object.entries(beacons).forEach(([id, b]) => { b.material = beaconMats[stOf(id).status] || beaconMats.idle; }); buildStreams(); paintBoard(); activity = 0.5 + Math.min(1.5, Object.values(status).filter((s) => s.status === "active").length / 6); kick(); },
       dispose: () => { stop(); life?.dispose(); env?.dispose(); town?.dispose(); civicTown?.dispose(); tasks?.dispose(); audio.dispose(); ro.disconnect(); document.removeEventListener("fullscreenchange", onFs); document.removeEventListener("visibilitychange", onVis); controls.dispose();
         scene.traverse((o) => { o.geometry?.dispose?.(); const m = o.material; (Array.isArray(m) ? m : m ? [m] : []).forEach((x) => { x.map?.dispose?.(); x.emissiveMap?.dispose?.(); x.dispose?.(); }); }); disp.forEach((d) => d.dispose?.()); renderer.dispose(); renderer.forceContextLoss(); canvas.remove(); } };
   }
@@ -266,7 +298,7 @@ export async function jarvisCity(root) {
   const lowBtn = btn("", () => { lowPower = !lowPower; userLow = !lowPower; localStorage.setItem("jarvis_jc_low", lowPower ? "1" : "0"); syncLow(); scene3d?.applyQuality(); }, "sm");
   function syncLow() { lowBtn.textContent = lowPower ? "Low power: on" : "Low power: off"; } syncLow();
   // ---- City 2.0 settings, optional sound and cached dialogue (the settings panel only exists when the 3D city does)
-  const onCityChange = (key) => { scene3d?.life.settingsChanged(key); if (key === "theme" || key === "reset") { scene3d?.town.apply(cityCfg.theme); scene3d?.civicTown.apply(cityCfg.theme); } if (key === "env" || key === "theme" || key === "reset") scene3d?.env.applyPreset(cityCfg.env); if (key.startsWith("fx.") || key === "reset") scene3d?.env.applyFlags(); if (key === "sound.on" || key === "reset") applyAudio(); };
+  const onCityChange = (key) => { scene3d?.life.settingsChanged(key); if (key === "theme" || key === "reset") { scene3d?.town.apply(cityCfg.theme); scene3d?.civicTown.apply(cityCfg.theme); if (cityCfg.quality === "ultra") scene3d?.applyUltra(true); } if (key === "env" || key === "theme" || key === "reset") scene3d?.env.applyPreset(cityCfg.env); if (key.startsWith("fx.") || key === "reset") scene3d?.env.applyFlags(); if (key === "sound.on" || key === "reset") applyAudio(); if (key === "quality" || key === "reset") scene3d?.applyUltra(cityCfg.quality === "ultra"); };
   function applyAudio() { if (!scene3d) return; if (cityCfg.sound.on) audio.enable(() => scene3d.life.api.audioState(), cityCfg).catch((e) => toast({ title: "Sound could not start", body: e.message, level: "warning" })); else audio.disable(); }
   async function loadDialogue() { try { const r = await get("/api/city/dialogue"); const n = scene3d?.life.addDialogue(r.conversations); aiNote.textContent = r.conversations.length ? `${r.conversations.length} AI-written conversations cached (${r.updated ? "last " + new Date(r.updated * 1000).toLocaleDateString() : ""}).` : "No AI-written dialogue cached yet."; return n; } catch { return 0; } }
   const aiNote = h("small", { class: "muted" }, "");

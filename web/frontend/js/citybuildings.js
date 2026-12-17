@@ -55,10 +55,11 @@ function matFor(THREE, name) {
 
 export function createCivicTown({ THREE, scene, civicMap: C }) {
   const root = new THREE.Group(); root.name = "civic-town"; scene.add(root);
-  const meshes = {};
+  const meshes = {}; let ultra = false, themeNow = "cyberpunk";
 
   function build(themeId) {
-    const theme = getTheme(themeId), b = createBatcher();
+    themeNow = themeId;
+    const theme = getTheme(themeId), b = createBatcher({ ao: ultra });
     for (const e of C.roads.edges) { const A = C.roads.nodes[e.a], Bn = C.roads.nodes[e.b]; road(b, "asphalt", A.x, A.z, Bn.x, Bn.z, e.w || C.ROAD_W, theme.palette.asphalt); }
     const seenWalk = new Set();
     for (const l of C.walk.links) { if (l.xw) continue; const k = [l.a, l.b].sort().join("|"); if (seenWalk.has(k)) continue; seenWalk.add(k);
@@ -75,6 +76,7 @@ export function createCivicTown({ THREE, scene, civicMap: C }) {
     for (const [name, geo] of Object.entries(geos)) {
       if (meshes[name]) { meshes[name].geometry.dispose(); meshes[name].geometry = geo; }
       else { const m = new THREE.Mesh(geo, matFor(THREE, name)); m.raycast = () => {}; meshes[name] = m; root.add(m); }
+      meshes[name].castShadow = meshes[name].receiveShadow = ultra;                                 // Ultra tier only – see citysettings.js
     }
     for (const name of Object.keys(meshes)) if (!geos[name]) { root.remove(meshes[name]); meshes[name].geometry.dispose(); meshes[name].material.dispose(); delete meshes[name]; }
     return b.triangles();
@@ -82,6 +84,10 @@ export function createCivicTown({ THREE, scene, civicMap: C }) {
   let triangles = build("cyberpunk");
   return {
     root, apply(themeId) { triangles = build(themeId); },
+    /** Ultra tier on/off: rebuilds with baked AO and turns on shadow casting/receiving (shadow map setup itself
+     * lives in jarvis3d.js, which owns the renderer and the sun light). */
+    setUltra(v) { ultra = !!v; triangles = build(themeNow); },
+    setEnvMap(tex) { if (meshes.glass) { meshes.glass.material.envMap = tex || null; meshes.glass.material.envMapIntensity = tex ? 1.1 : 0; meshes.glass.material.needsUpdate = true; } },
     counts: () => ({ lots: C.lotList.length, triangles, meshes: Object.keys(meshes).length }),
     dispose() { scene.remove(root); for (const m of Object.values(meshes)) { m.geometry.dispose(); m.material.dispose(); } },
   };
