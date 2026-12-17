@@ -64,6 +64,53 @@ def test_job_dispatch_claim_complete_round_trip():
     assert done["status"] == "done" and done["result"]["stdout"] == "hi\n"
 
 
+def test_progress_updates_live_output_without_finishing_the_job():
+    device_id = _pair("progress-device")
+    job = devices.dispatch(device_id, "shell", "echo hi", timeout=5)
+    devices.claim_next(device_id)
+    r = devices.progress(job["id"], device_id, "partial out\n", "")
+    assert r["ok"] is True
+    live = devices.get_job(job["id"])
+    assert live["status"] == "claimed" and live["result"]["stdout"] == "partial out\n" and live["result"]["partial"] is True
+
+
+def test_progress_is_ignored_once_the_job_is_done():
+    device_id = _pair("progress-device-2")
+    job = devices.dispatch(device_id, "shell", "echo hi", timeout=5)
+    devices.claim_next(device_id)
+    devices.complete(job["id"], device_id, result={"stdout": "hi\n", "exit_code": 0})
+    r = devices.progress(job["id"], device_id, "late update\n", "")
+    assert r["ok"] is False
+    assert devices.get_job(job["id"])["result"]["stdout"] == "hi\n"  # not overwritten by the late ping
+
+
+def test_progress_rejects_the_wrong_device():
+    a, b = _pair("progress-a"), _pair("progress-b")
+    job = devices.dispatch(a, "shell", "echo hi", timeout=5)
+    devices.claim_next(a)
+    with pytest.raises(devices.DeviceError):
+        devices.progress(job["id"], b, "x", "")
+
+
+def test_cancel_queued_only_cancels_matching_source_and_leaves_others_alone():
+    device_id = _pair("cancel-queued-device")
+    remote_job = devices.dispatch(device_id, "shell", "echo 1", timeout=5, source="remote")
+    desktop_job = devices.dispatch(device_id, "shell", "echo 2", timeout=5, source="desktop")
+    cancelled = devices.cancel_queued(source="remote")
+    assert any(c["job_id"] == remote_job["id"] for c in cancelled)
+    assert devices.get_job(remote_job["id"])["status"] == "cancelled"
+    assert devices.get_job(desktop_job["id"])["status"] == "queued"  # untouched
+
+
+def test_cancel_queued_never_touches_an_already_claimed_job():
+    device_id = _pair("cancel-queued-device-2")
+    job = devices.dispatch(device_id, "shell", "echo 1", timeout=5, source="remote")
+    devices.claim_next(device_id)
+    cancelled = devices.cancel_queued(source="remote")
+    assert not any(c.get("job_id") == job["id"] and c.get("ok") for c in cancelled)
+    assert devices.get_job(job["id"])["status"] == "claimed"
+
+
 def test_cannot_complete_another_devices_job():
     a, b = _pair("device-a"), _pair("device-b")
     job = devices.dispatch(a, "shell", "echo hi", timeout=5)

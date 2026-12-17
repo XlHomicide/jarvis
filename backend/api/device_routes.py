@@ -148,3 +148,19 @@ def complete_job(job_id: int, body: JobResult, device_id: str, request: Request)
         return devices.complete(job_id, device_id, body.result, body.error)
     except devices.DeviceError as exc:
         raise HTTPException(400, str(exc))
+
+
+class JobProgress(BaseModel):
+    stdout: str = ""
+    stderr: str = ""
+
+
+@router.post("/jobs/{job_id}/progress")
+def progress_job(job_id: int, body: JobProgress, device_id: str, request: Request):
+    """Incremental output while a job is still running, so it can be streamed live to whoever is watching
+    (e.g. the Mobile Command Centre) instead of only appearing once the job finishes."""
+    _device(request, device_id)
+    try:
+        return devices.progress(job_id, device_id, body.stdout, body.stderr)
+    except devices.DeviceError as exc:
+        raise HTTPException(400, str(exc))

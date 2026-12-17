@@ -352,6 +352,11 @@ MIGRATIONS: list[str] = [
         UNIQUE(device_id, path)
     );
     """,
+    # Mobile Command Automation: which client dispatched a device job (desktop/remote/system), so turning
+    # automation off can cancel queued jobs that came from a remote/mobile client specifically.
+    """
+    ALTER TABLE device_jobs ADD COLUMN source TEXT;
+    """,
 ]
 
 

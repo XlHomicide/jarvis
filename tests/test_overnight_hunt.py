@@ -63,6 +63,9 @@ def _mock_maintenance_checks(monkeypatch):
     monkeypatch.setattr("diagnostics.engine.run", lambda *a, **k: {"results": {}})
     monkeypatch.setattr(updater, "check_dependencies", lambda: {"consistent": True, "outdated": []})
     monkeypatch.setattr(testing, "run_core_suite", lambda *a, **k: {"stage": "regression", "passed": True, "detail": "ok", "data": {}})
+    # this machine's real free memory sits close to modules.resources.FLOOR_MB, so a cycle that checked it
+    # for real would flake depending on what else is running – not what these tests are about.
+    monkeypatch.setattr(overnight, "_resources_ok", lambda: (True, "ok"))
 
 
 def _seed_error(text="Traceback (most recent call last):\n"
@@ -100,6 +103,15 @@ def test_outside_maintenance_window_reschedules_without_running_a_cycle(monkeypa
     overnight.start(1)
     monkeypatch.setattr(autonomy, "in_maintenance_window", lambda now_dt=None: (False, "outside"))
     result = overnight.tick(now_s=time.time())
+    assert result is None
+    assert overnight.active()["cycles"] == 0  # no cycle ran
+
+
+def test_resource_ceiling_reschedules_without_running_a_cycle(monkeypatch):
+    overnight.start(1)
+    monkeypatch.setattr(overnight, "_resources_ok", lambda: (False, "only 100 MB free"))
+    h = overnight.active()
+    result = overnight.tick(now_s=h["next_cycle_at"])
     assert result is None
     assert overnight.active()["cycles"] == 0  # no cycle ran
 

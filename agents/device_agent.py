@@ -35,6 +35,8 @@ def mobile_automation_enabled() -> bool:
 
 def set_mobile_automation(enabled: bool) -> bool:
     kv.set("mobile_automation_enabled", bool(enabled))
+    if not enabled:
+        devices.cancel_queued(source="remote")  # stop automatic jobs that haven't started running yet
     return mobile_automation_enabled()
 
 
@@ -58,14 +60,15 @@ def _classify(args: dict, principal: Principal | None = None) -> tuple[str, str]
 
 
 @registry.tool(D, "device_run", "Run a shell command or a Python script on a device you've paired with JARVIS (today: this laptop, "
-               "via the universal command-execution protocol). Detects the device's real OS at pairing time. Blocks the same "
-               "destructive patterns as every other command tool, no matter what.",
+               "via the universal command-execution protocol). Shell commands run through PowerShell on a Windows device, the "
+               "system shell elsewhere; output streams back live while the job runs. Detects the device's real OS at pairing "
+               "time. Blocks the same destructive patterns as every other command tool, no matter what.",
                _p(["device_id", "kind", "script"], device_id=STR, kind={"type": "string", "enum": list(devices.KINDS)},
                   script=STR, timeout={"type": "integer", "description": "seconds, max 900"}),
                risk=_classify)
-def device_run(a):
+def device_run(a, ctx):
     timeout = min(int(a.get("timeout") or 60), 900)
-    job = devices.dispatch(a["device_id"], a["kind"], a["script"], timeout)
+    job = devices.dispatch(a["device_id"], a["kind"], a["script"], timeout, source=ctx.principal.client)
     import time
     finished = devices.wait_for_job(job["id"], time.time() + timeout + JOB_SLACK_S)
     if finished["status"] not in ("done", "failed"):

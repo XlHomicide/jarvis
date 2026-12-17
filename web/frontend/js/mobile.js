@@ -46,6 +46,7 @@ async function disablePush() {
 
 export async function mobile(root) {
   const body = h("div");
+  const execBox = h("div");
   let gen = 0, timer = null;
   root.append(h("div", { class: "view-head" }, h("div", {}, h("h1", {}, "Mobile Command Centre"),
     h("div", { class: "sub" }, isDesktop ? "Pair your iPhone, see what's connected, and approve from anywhere on your tailnet"
@@ -60,12 +61,14 @@ export async function mobile(root) {
     const parts = [status(o), gap()];
     if (o.pending.length || !isDesktop) parts.push(pendingCard(o, render), gap());
     parts.push(h("div", { class: "grid g2" }, isDesktop ? pairCard(o) : await thisDevice(o, render), commandCard()), gap());
+    parts.push(execBox, gap());
     parts.push(devicesCard(o, render), gap(), tasksCard(o), gap(), historyCard(o));
     set(view, ...parts);
     set(body, view);
   }
   await render();
-  const offs = [bus.on("approval.requested", render), bus.on("approval.decided", render)];
+  const execOff = await deviceExecCard(execBox);
+  const offs = [bus.on("approval.requested", render), bus.on("approval.decided", render), execOff];
   timer = setInterval(() => { if (!document.hidden) render(); }, 20000);
   return () => { offs.forEach((f) => f()); clearInterval(timer); };
 }
@@ -165,6 +168,53 @@ function commandCard() {
   return card("Remote command", h("div", { class: "col" }, h("div", { class: "row" }, input, btn("Send", send, "primary")),
     h("div", { class: "row wrap", style: { gap: "6px" } }, quick.map((q) => btn(q, () => { input.value = q; send(); }, "sm"))), out,
     h("div", { class: "muted", style: { fontSize: "12px" } }, "Same JARVIS, same rules: from the phone, anything beyond a safe action asks for approval.")));
+}
+
+// Minimal monitor for device command execution: automation on/off, the device a command is running on,
+// the command itself, live output as it streams in, status/errors, the final result, and a stop control.
+// This is a status view, not a second way to send commands – use "Remote command" above for that; JARVIS
+// (not a hardcoded list) decides whether a request becomes a device_run, and this shows it happening.
+async function deviceExecCard(box) {
+  let job = null;
+  const [auto, recent] = await Promise.all([
+    get("/api/devices/mobile-automation").catch(() => ({ enabled: false })),
+    get("/api/devices/jobs/history?limit=1").catch(() => []),
+  ]);
+  if (recent.length) job = recent[0];
+  const stPill = (s) => pill(s, s === "done" ? "ok" : s === "failed" || s === "error" ? "err" : s === "cancelled" ? "" : "warn");
+
+  function draw() {
+    const autoRow = h("div", { class: "row", style: { gap: "10px" } },
+      h("label", { class: "switch", title: auto.enabled ? "On" : "Off" }, h("input", { type: "checkbox", checked: auto.enabled, onchange: async (e) => {
+        try { const r = await put("/api/devices/mobile-automation", { enabled: e.target.checked }); auto.enabled = r.enabled; } catch (err) { toast({ title: "Not saved", body: errText(err), level: "error" }); }
+        e.target.checked = auto.enabled; draw();
+      } }), h("span")),
+      h("span", {}, auto.enabled ? "Automation on" : "Automation off"));
+    if (!job) { set(box, card("Device execution", h("div", { class: "col" }, autoRow, empty("No device commands yet.")))); return; }
+    const result = job.result || {};
+    const running = job.status === "queued" || job.status === "claimed";
+    set(box, card("Device execution", h("div", { class: "col" }, autoRow,
+      h("div", { class: "row wrap", style: { gap: "8px" } }, stPill(job.status), h("span", { class: "muted" }, job.device_id),
+        job.created_at ? h("span", { class: "muted", style: { fontSize: "12px" } }, ago(job.created_at)) : null),
+      h("div", { class: "mono", style: { fontSize: "12px", wordBreak: "break-all" } }, (job.script || "").slice(0, 200)),
+      (result.stdout || result.stderr) ? h("pre", { class: "mb-reply", style: { maxHeight: "220px", overflow: "auto" } }, (result.stdout || "") + (result.stderr ? "\n" + result.stderr : "")) : null,
+      job.error ? h("div", { style: { color: "var(--err, #ff5a6e)" } }, job.error) : null,
+      running ? h("div", {}, btn("Stop", async () => { try { await post(`/api/devices/jobs/${job.id}/cancel`); toast({ title: "Stop requested" }); } catch (err) { toast({ title: "Error", body: errText(err), level: "error" }); } }, "danger sm")) : null)));
+  }
+  draw();
+
+  const off = bus.on("device.job", async (j) => {
+    if (job && j.id === job.id) {
+      job = { ...job, status: j.status, result: j.status === "running" ? { stdout: j.stdout, stderr: j.stderr, partial: true } : job.result };
+      if (j.status !== "running") { // finished one way or another – refetch for the authoritative final result
+        try { const [latest] = await get("/api/devices/jobs/history?limit=1"); if (latest && latest.id === j.id) job = latest; } catch { /* keep what we had */ }
+      }
+    } else if (!job || j.id > job.id) {
+      try { const [latest] = await get("/api/devices/jobs/history?limit=1"); if (latest) job = latest; } catch { /* ignore */ }
+    }
+    draw();
+  });
+  return off;
 }
 
 function devicesCard(o, rerender) {

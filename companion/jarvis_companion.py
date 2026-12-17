@@ -10,10 +10,14 @@ never opens a public port, and this script doesn't either). It:
   2. Asks JARVIS to pair, reporting its *real* detected OS/architecture/Python version.
   3. Waits for the owner to approve pairing from the JARVIS desktop app or with Face ID — the same approval
      floor every other dangerous JARVIS action goes through. Nothing runs before that.
-  4. Once active, polls for jobs and runs them: "shell" through the system shell, "python" as a fresh
-     `python3 -c <script>` subprocess. Reports real stdout/stderr/exit code back, nothing invented.
+  4. Once active, polls for jobs and runs them: "shell" through PowerShell on Windows (the system shell –
+     sh/bash – everywhere else, since cmd.exe isn't what anyone means by "run a shell command" today),
+     "python" as a fresh `python3 -c <script>` subprocess. While a job runs, output is streamed back to
+     JARVIS incrementally (every ~0.75s) so it can be shown live instead of only once the job finishes.
+     Reports real stdout/stderr/exit code back, nothing invented.
 
-Stdlib only (urllib, subprocess, platform) so it needs no extra install on any platform with Python 3.8+.
+Stdlib only (urllib, subprocess, platform, threading) so it needs no extra install on any platform with
+Python 3.8+.
 
 Usage:  python3 jarvis_companion.py --server http://127.0.0.1:8777 --name "my-laptop"
 """
@@ -22,11 +26,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import platform
 import secrets
+import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -83,20 +90,88 @@ def pair(server: str, name: str, token: str) -> str:
         time.sleep(PAIR_POLL_INTERVAL_S)
 
 
-def run_job(job: dict) -> dict:
+def _argv_for(kind: str, script: str) -> tuple[list[str] | str, bool]:
+    """(args, use_shell) for subprocess.Popen. Shell commands run through PowerShell on Windows (not
+    cmd.exe – that's not what "run a shell command" means to anyone targeting Windows today) and through
+    the system shell everywhere else. Python always runs as its own interpreter, no shell involved."""
+    if kind == "shell":
+        if platform.system() == "Windows":
+            return ["powershell", "-NoProfile", "-NonInteractive", "-Command", script], False
+        return script, True
+    return [sys.executable, "-u", "-c", script], False
+
+
+def _report_progress(server: str, device_id: str, job_id: int, token: str, stdout: str, stderr: str) -> None:
+    try:
+        _post(server, f"/api/devices/jobs/{job_id}/progress?device_id={device_id}", {"stdout": stdout, "stderr": stderr}, token)
+    except Exception:
+        pass  # best-effort live update; a missed one doesn't affect the job's real result
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """A plain proc.kill() under shell=True only kills the shell, not what it spawned – an orphaned child
+    can then keep the output pipes open and the job looks hung well past its timeout. Kill the whole
+    process group/tree instead."""
+    try:
+        if platform.system() == "Windows":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=10)
+        else:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except Exception:
+        pass
+    try:
+        proc.kill()  # belt and braces if the group/tree kill above didn't reach the top process itself
+    except Exception:
+        pass
+
+
+def run_job(server: str, device_id: str, token: str, job: dict) -> dict:
     kind, script, timeout = job["kind"], job["script"], job.get("timeout") or 60
     start = time.time()
+    argv, use_shell = _argv_for(kind, script)
+    popen_kwargs = {"shell": use_shell, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True, "bufsize": 1}
+    if platform.system() == "Windows":
+        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        popen_kwargs["start_new_session"] = True  # own process group, so a timeout can kill the whole tree
     try:
-        if kind == "shell":
-            p = subprocess.run(script, shell=True, capture_output=True, text=True, timeout=timeout)
-        else:  # python
-            p = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=timeout)
-        return {"result": {"stdout": p.stdout[-20000:], "stderr": p.stderr[-20000:], "exit_code": p.returncode,
-                            "duration_s": round(time.time() - start, 2)}, "error": None}
-    except subprocess.TimeoutExpired:
-        return {"result": None, "error": f"timed out after {timeout}s"}
+        proc = subprocess.Popen(argv, **popen_kwargs)
     except Exception as exc:
         return {"result": None, "error": f"{type(exc).__name__}: {exc}"}
+
+    buf = {"stdout": [], "stderr": []}
+    lock = threading.Lock()
+    last_sent = [0.0]
+
+    def pump(stream, key) -> None:
+        for line in iter(stream.readline, ""):
+            with lock:
+                buf[key].append(line)
+                now = time.time()
+                if now - last_sent[0] >= 0.75:
+                    _report_progress(server, device_id, job["id"], token, "".join(buf["stdout"])[-20000:], "".join(buf["stderr"])[-20000:])
+                    last_sent[0] = now
+        stream.close()
+
+    threads = [threading.Thread(target=pump, args=(proc.stdout, "stdout"), daemon=True),
+               threading.Thread(target=pump, args=(proc.stderr, "stderr"), daemon=True)]
+    for t in threads:
+        t.start()
+    try:
+        proc.wait(timeout=timeout)
+        timed_out = False
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)
+        proc.wait()
+        timed_out = True
+    for t in threads:
+        t.join(timeout=5)
+    with lock:
+        out, err = "".join(buf["stdout"])[-20000:], "".join(buf["stderr"])[-20000:]
+    if timed_out:
+        return {"result": {"stdout": out, "stderr": err, "exit_code": None, "duration_s": round(time.time() - start, 2)},
+                "error": f"timed out after {timeout}s"}
+    return {"result": {"stdout": out, "stderr": err, "exit_code": proc.returncode, "duration_s": round(time.time() - start, 2)}, "error": None}
 
 
 def main() -> None:
@@ -119,7 +194,7 @@ def main() -> None:
             time.sleep(POLL_INTERVAL_S)
             continue
         print(f"Running job #{job['id']} ({job['kind']})...")
-        outcome = run_job(job)
+        outcome = run_job(args.server, device_id, token, job)
         _post(args.server, f"/api/devices/jobs/{job['id']}/complete?device_id={device_id}", outcome, token)
 
 

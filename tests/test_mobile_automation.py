@@ -74,3 +74,19 @@ def test_no_principal_keeps_today_behaviour_unchanged():
     approval just because the new parameter is optional."""
     risk, _ = _classify({"device_id": "dev1", "kind": "shell", "script": "ls"})
     assert risk == "safe"
+
+
+def test_turning_automation_off_cancels_queued_remote_jobs_but_not_desktop_ones():
+    set_mobile_automation(True)
+    remote_job = devices.dispatch("dev1", "shell", "echo 1", timeout=5, source="remote")
+    desktop_job = devices.dispatch("dev1", "shell", "echo 2", timeout=5, source="desktop")
+    set_mobile_automation(False)
+    assert devices.get_job(remote_job["id"])["status"] == "cancelled"
+    assert devices.get_job(desktop_job["id"])["status"] == "queued"
+
+
+def test_turning_automation_on_does_not_touch_any_queued_jobs():
+    set_mobile_automation(False)
+    job = devices.dispatch("dev1", "shell", "echo 1", timeout=5, source="remote")
+    set_mobile_automation(True)
+    assert devices.get_job(job["id"])["status"] == "queued"

@@ -109,7 +109,10 @@ def authenticate(device_id: str, token: str | None) -> dict:
 
 
 # ------------------------------------------------------------------ jobs
-def dispatch(device_id: str, kind: str, script: str, timeout: int = 60) -> dict:
+def dispatch(device_id: str, kind: str, script: str, timeout: int = 60, source: str | None = None) -> dict:
+    """``source`` is the dispatching principal's client ("desktop"/"remote"/"system"), recorded so a job
+    started automatically from a phone/remote client can be told apart from a desktop one – see
+    ``cancel_queued`` and ``agents/device_agent.py``'s ``set_mobile_automation``."""
     if kind not in KINDS:
         raise DeviceError(f"kind must be one of {KINDS}")
     if not is_active(device_id):
@@ -117,7 +120,7 @@ def dispatch(device_id: str, kind: str, script: str, timeout: int = 60) -> dict:
     if not (script or "").strip():
         raise DeviceError("script is empty")
     jid = db.insert("device_jobs", device_id=device_id, kind=kind, script=script, timeout=int(timeout),
-                     status="queued", created_at=now())
+                     status="queued", source=source, created_at=now())
     return get_job(jid)
 
 
@@ -149,6 +152,40 @@ def complete(jid: int, device_id: str, result: dict | None = None, error: str | 
     from core.events import bus
     bus.publish("device.job", {"id": jid, "device_id": device_id, "status": "failed" if error else "done"})
     return get_job(jid)
+
+
+def progress(jid: int, device_id: str, stdout: str, stderr: str) -> dict:
+    """A companion's incremental progress ping for a still-running job – updates the job's live output and
+    broadcasts it, but never changes its status. Ignored once the job is no longer 'claimed' (finished,
+    cancelled, or a late/duplicate ping arriving after completion)."""
+    job = get_job(jid)
+    if not job or job["device_id"] != device_id:
+        raise DeviceError(f"Job {jid} not found for this device")
+    if job["status"] != "claimed":
+        return {"ok": False}
+    db.update("device_jobs", jid, result=json.dumps({"stdout": stdout, "stderr": stderr, "partial": True}, default=str)[:20000])
+    from core.events import bus
+    bus.publish("device.job", {"id": jid, "device_id": device_id, "status": "running",
+                               "stdout": stdout[-4000:], "stderr": stderr[-4000:]})
+    return {"ok": True}
+
+
+def cancel_queued(device_id: str | None = None, source: str | None = None) -> list[dict]:
+    """Cancel every still-queued (not yet claimed) job matching the given filters – used when Mobile Command
+    Automation is turned off, to stop automatic jobs that haven't started running yet."""
+    where, params = ["status='queued'"], []
+    if device_id:
+        where.append("device_id=?"); params.append(device_id)
+    if source:
+        where.append("source=?"); params.append(source)
+    rows = db.query(f"SELECT id FROM device_jobs WHERE {' AND '.join(where)}", tuple(params))
+    out = []
+    for r in rows:
+        try:
+            out.append(cancel_job(r["id"]))
+        except DeviceError:
+            pass
+    return out
 
 
 def cancel_job(jid: int) -> dict:
