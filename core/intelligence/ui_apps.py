@@ -120,6 +120,9 @@ APPS: list[App] = [
     App("registry", "registry", "Tool Registry", "⊞", ("tool registry", "tools registry", "tool intelligence",
         "capabilities", "all tools", "what tools", "what can you do", "tool catalogue", "tool catalog"),
         "Every capability JARVIS can draw on: AI tools, integrated modules and installed tool binaries, with status, permissions and versions.", "Applications"),
+    App("devices", "devices", "Devices", "⎋", ("devices", "device pairing", "pair a device", "run on device",
+        "universal command execution", "cross-device execution"),
+        "Pair devices you own and run shell or Python jobs on them – OS-detected, owner-approved to pair, then logged every time.", "Applications"),
     App("forensics", "forensics", "Digital Forensics", "⌗", ("digital forensics", "forensics", "forensic", "file analysis",
         "file metadata", "hash file", "file hash", "integrity check", "evidence", "chain of custody"),
         "Read-only file examination: hashes, type, metadata, strings, signature scan, integrity baselines, evidence cases and reports.", "Applications"),
@@ -156,7 +159,7 @@ APPS: list[App] = [
 DISTRICTS: dict[str, tuple[str, list[str]]] = {
     "central": ("Central District", ["headquarters", "assistant", "hub", "voice", "agents", "operations", "agentnet", "intel", "dashboard", "approvals", "notifications", "chat", "settings"]),
     "development": ("Development District", ["evolution", "updates", "modules", "downloads", "terminal", "system", "devstudio", "aidev", "files", "database",
-                                             "automation", "diagnostics", "perfmon", "registry"]),
+                                             "automation", "diagnostics", "perfmon", "registry", "devices"]),
     "network": ("Network District", ["vpn", "tor", "network", "remote", "mobile"]),
     "security": ("Security & Intelligence District", ["security", "cyber", "osint", "forensics", "threat", "github", "research"]),
     "entertainment": ("Entertainment District", ["media", "sideapps"]),

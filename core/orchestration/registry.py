@@ -289,3 +289,4 @@ registry.agent("aidev", "AI Development Agent", "Project analysis and an overvie
 registry.agent("vpn", "VPN Agent", "Controls the real NetworkManager VPN/WireGuard connections: status, connect, disconnect, diagnose. Never claims protection it has not verified.")
 registry.agent("trading", "Trading Agent", "Paper trading (virtual money only) and the broker-connection architecture. Real orders are never placed by the AI.")
 registry.agent("discord", "Discord Bot Creator", "Generates, edits and runs Discord bot projects (Python / JavaScript).")
+registry.agent("device", "Device Agent", "Universal command execution: pairs devices you own and runs shell/Python jobs on them, gated by the same approval floor as every other dangerous action.")

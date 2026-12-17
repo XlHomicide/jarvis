@@ -35,3 +35,4 @@ docs/CLEANUP_REPORT.md
 secrets/
 client_secret*.json
 *credentials*.json
+companion/.jarvis_companion_token

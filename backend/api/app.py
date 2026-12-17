@@ -1375,6 +1375,8 @@ from backend.api.terminal_routes import router as terminal_router  # noqa: E402
 app.include_router(terminal_router)
 from backend.api.discovery_routes import router as discovery_router  # noqa: E402
 app.include_router(discovery_router)
+from backend.api.device_routes import router as device_router  # noqa: E402
+app.include_router(device_router)
 
 
 # ------------------------------------------------------------------ system monitor (component status, real sources only)

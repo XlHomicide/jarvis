@@ -324,6 +324,20 @@ MIGRATIONS: list[str] = [
         id INTEGER PRIMARY KEY, role_a TEXT NOT NULL, role_b TEXT NOT NULL, lines TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE, created_at REAL NOT NULL
     );
     """,
+    # Universal command execution: devices paired to run shell/python jobs dispatched from here, and the jobs sent to them
+    """
+    CREATE TABLE paired_devices (
+        id INTEGER PRIMARY KEY, device_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, os TEXT, arch TEXT, python_version TEXT,
+        token_hash TEXT, status TEXT NOT NULL DEFAULT 'pending', approval_id INTEGER, paired_at REAL, last_seen REAL,
+        created_at REAL NOT NULL
+    );
+    CREATE TABLE device_jobs (
+        id INTEGER PRIMARY KEY, device_id TEXT NOT NULL, kind TEXT NOT NULL, script TEXT NOT NULL, timeout INTEGER NOT NULL DEFAULT 60,
+        status TEXT NOT NULL DEFAULT 'queued', result TEXT, error TEXT,
+        created_at REAL NOT NULL, claimed_at REAL, finished_at REAL
+    );
+    CREATE INDEX idx_device_jobs_device ON device_jobs(device_id, status);
+    """,
 ]
 
 

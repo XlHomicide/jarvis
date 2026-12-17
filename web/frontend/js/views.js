@@ -24,6 +24,7 @@ import { sideapps } from "./sideapps.js";
 import { cyber } from "./cyber.js";
 import { osint } from "./osint.js";
 import { github } from "./github.js";
+import { devices } from "./devices.js";
 import { registry } from "./registry.js";
 import { forensics } from "./forensics.js";
 import { threat } from "./threat.js";
@@ -729,7 +730,7 @@ async function autonomyCard(desktop) {
       + "without asking, from now on."), box));
 }
 
-export const views = { hub, city, headquarters, tor, operations, agentnet, intel, remote, vpn, trading, discord, terminal, speech, dashboard, chat, approvals, tasks, calendar, briefing, files, downloads, system, network, devstudio, security, database, automation, media, mobile, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution, modules, command, sideapps, cyber, osint, github, registry, forensics, threat, aidev, research, perfmon };
+export const views = { hub, city, headquarters, tor, operations, agentnet, intel, remote, vpn, trading, discord, terminal, speech, dashboard, chat, approvals, tasks, calendar, briefing, files, downloads, system, network, devstudio, security, database, automation, media, mobile, diagnostics, agents, memory, market, calls, notifications, updates, settings, evolution, modules, command, sideapps, cyber, osint, github, registry, forensics, threat, aidev, research, perfmon, devices };
 
 // Command Centre preferences: terminal, VPN, trading, Discord, RTM and appearance. Each field is saved to the real
 // preference store and is read by the feature it belongs to.
