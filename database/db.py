@@ -338,6 +338,20 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX idx_device_jobs_device ON device_jobs(device_id, status);
     """,
+    # Overnight error hunt: a persistent maintenance mission (survives a restart) that chains diagnostics,
+    # dependency checks, the regression suite and self-repair with a budget/deadline, never auto-deploying.
+    # Cross-device project inspection: owner-authorised directories per paired device (core/device_inspect.py).
+    """
+    CREATE TABLE maintenance_hunts (
+        id INTEGER PRIMARY KEY, status TEXT NOT NULL, started_at REAL NOT NULL, deadline REAL NOT NULL,
+        budget_minutes INTEGER NOT NULL, cycles INTEGER NOT NULL DEFAULT 0, next_cycle_at REAL,
+        requested_by TEXT, source TEXT, report TEXT, finished_at REAL
+    );
+    CREATE TABLE device_authorized_paths (
+        id INTEGER PRIMARY KEY, device_id TEXT NOT NULL, path TEXT NOT NULL, created_at REAL NOT NULL,
+        UNIQUE(device_id, path)
+    );
+    """,
 ]
 
 

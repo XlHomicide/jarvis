@@ -97,6 +97,27 @@ def test_device_run_tool_skips_approval_once_paired_but_forbidden_pattern_still_
     assert forbidden.get("refused") and "protected pattern" in forbidden["error"]
 
 
+def test_cancel_job_stops_a_queued_job_before_the_device_claims_it():
+    device_id = _pair("cancel-device")
+    job = devices.dispatch(device_id, "shell", "echo hi", timeout=5)
+    cancelled = devices.cancel_job(job["id"])
+    assert cancelled["ok"] and cancelled["status"] == "cancelled"
+    assert devices.claim_next(device_id) is None  # the device never sees a cancelled job
+
+
+def test_cancel_job_cannot_stop_one_already_claimed():
+    device_id = _pair("cancel-device-2")
+    job = devices.dispatch(device_id, "shell", "echo hi", timeout=5)
+    devices.claim_next(device_id)
+    result = devices.cancel_job(job["id"])
+    assert result["ok"] is False
+
+
+def test_cancel_job_rejects_an_unknown_id():
+    with pytest.raises(devices.DeviceError):
+        devices.cancel_job(999999)
+
+
 def test_device_run_to_an_unpaired_device_still_needs_approval():
     r = devices.start_pairing("unapproved-device", "Linux", "x86_64", "3.12.0", hashlib.sha256(b"x").hexdigest(), OWNER)
     device_id = r["device_id"]  # still pending – never approved

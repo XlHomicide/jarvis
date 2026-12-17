@@ -107,6 +107,8 @@ class Scheduler:
                     asyncio.create_task(self._run("capabilities", self._evolution_hourly))
                 if self._every("maintenance", 24 * 3600):
                     asyncio.create_task(self._run("maintenance", self._maintenance))
+                if self._every("hunt", 30):
+                    asyncio.create_task(self._run("hunt", self._tick_hunt))
                 if self._every("housekeeping", 24 * 3600):
                     await self._run("housekeeping", lambda: (files.empty_recycle(30), db.backup(), _prune_backups()))
             except Exception:
@@ -169,10 +171,20 @@ class Scheduler:
             log.warning("module watch failed: %s", exc)
         capabilities.discover()
 
+    def _tick_hunt(self) -> None:
+        """Advance an active overnight error hunt by at most one cycle (evolution/overnight.py). A no-op
+        when nothing is running, not due yet, or outside the configured maintenance window."""
+        from evolution import overnight
+        overnight.tick()
+
     def _maintenance(self) -> None:
-        """Low-risk maintenance – only in autonomy modes 3 and 4."""
+        """Low-risk maintenance – only in autonomy modes 3 and 4, and only inside the configured
+        maintenance window (unset = always allowed, unchanged from before that setting existed)."""
         from evolution import autonomy, history, testing
         if not autonomy.policy()["maintenance"]:
+            return
+        in_window, _ = autonomy.in_maintenance_window()
+        if not in_window:
             return
         from backend.services.notifications import notify
         from diagnostics import engine as diag

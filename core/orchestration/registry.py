@@ -61,9 +61,12 @@ class Tool:
                 return True  # fail closed
         return bool(self.local_approval_only)
 
-    def assess(self, args: dict) -> tuple[str, str]:
+    def assess(self, args: dict, principal: Principal | None = None) -> tuple[str, str]:
         if callable(self.risk):
-            return self.risk(args)
+            # same arity dispatch as handler: a classifier may optionally ask who is asking (e.g. device_run
+            # downgrading a paired device's usual auto-execute path for a non-desktop client).
+            sig = inspect.signature(self.risk)
+            return self.risk(args, principal) if len(sig.parameters) >= 2 else self.risk(args)
         return self.risk, f"{self.name} is classified as {self.risk}."
 
     def openai_schema(self) -> dict:
@@ -129,7 +132,7 @@ class Registry:
         if missing:
             return {"ok": False, "error": f"Missing required arguments: {', '.join(missing)}"}
 
-        risk, reason = tool.assess(args)
+        risk, reason = tool.assess(args, principal)
         if risk == "forbidden":
             audit(principal, name, args, "refused", reason, tool.agent, risk)
             return {"ok": False, "refused": True, "error": reason}

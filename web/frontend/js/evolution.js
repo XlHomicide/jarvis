@@ -262,8 +262,34 @@ export async function evolution(root) {
     },
 
     async security(el) {
-      const [s, a] = await Promise.all([get("/api/evolution/security"), get("/api/evolution/autonomy")]);
+      const [s, a, win, hunt] = await Promise.all([get("/api/evolution/security"), get("/api/evolution/autonomy"),
+        get("/api/evolution/maintenance-window"), get("/api/evolution/hunt")]);
       const setMode = async (m) => { if (await call(() => put("/api/evolution/autonomy", { mode: m }), `Autonomy mode ${m}`)) render(); };
+      const saveWindow = async () => {
+        const f = await form("Maintenance window", [
+          { name: "start", label: "Start (HH:MM, 24h – blank = always allowed)", value: win.start, placeholder: "22:00" },
+          { name: "end", label: "End (HH:MM, 24h)", value: win.end, placeholder: "07:00" }], "Save");
+        if (f && await call(() => put("/api/evolution/maintenance-window", { start: f.start || null, end: f.end || null }), "Saved")) render();
+      };
+      const startHunt = async () => {
+        const f = await form("Start an overnight error hunt", [{ name: "hours", label: "Run for how many hours?", value: "8", type: "number" }], "Start");
+        if (f) await call(() => post("/api/evolution/hunt/start", { hours: Number(f.hours) || 8 }), "Overnight hunt started").then(render);
+      };
+      const stopHunt = async () => { if (await call(() => post("/api/evolution/hunt/stop"), "Hunt stopped")) render(); };
+      const runAudit = async (kind, title, path) => {
+        const started = await call(() => post(path));
+        if (!started || !started.job_id) return;
+        const poll = setInterval(async () => {
+          const j = await get(`/api/evolution/jobs/${started.job_id}`);
+          if (j.status === "running") return;
+          clearInterval(poll);
+          if (j.status === "error") { toast({ title: `${title} failed`, body: j.error || "", level: "error" }, 9000); return; }
+          modal(title, h("div", { class: "col" }, (j.result.findings_summary || []).length
+            ? h("ul", {}, j.result.findings_summary.map((f) => h("li", {}, f))) : empty("Nothing found."),
+            h("details", {}, h("summary", { class: "muted" }, "Full report"), pre(j.result))));
+        }, 1500);
+      };
+      const hc = hunt.current;
       set(el, card("Autonomy mode", h("div", { class: "col" },
         Object.entries(a.modes).map(([k, m]) => h("div", { class: "row wrap" }, Number(k) === a.mode ? pill("current", "ok") : btn(`Use mode ${k}`, () => setMode(Number(k)), "sm"),
           h("b", {}, `${k}. ${m.name}`), h("span", { class: "muted" }, m.description))),
@@ -272,6 +298,17 @@ export async function evolution(root) {
         h("div", { class: "grid g2", style: { marginTop: "16px" } },
           card("Sandbox", kv([["Backend", s.sandbox.backend], ["Network isolated", s.sandbox.network_isolated ? "yes" : "NO"]])),
           card("Protected paths (approval from desktop)", h("div", { class: "row wrap" }, s.protected_paths.map((p) => pill(p, "warning"))))),
+        h("div", { class: "grid g2", style: { marginTop: "16px" } },
+          card("Maintenance window", h("div", { class: "col" },
+            kv([["Window", win.start && win.end ? `${win.start}–${win.end}` : "Always allowed (unset)"]]),
+            h("div", {}, btn("Change…", saveWindow, "sm")))),
+          card("Overnight error hunt", h("div", { class: "col" },
+            hc && hc.status !== "none" ? kv([["Status", st(hc.status)], ["Cycles", String(hc.cycles ?? 0)],
+              ["Started", hc.started_at ? ago(hc.started_at) : "–"], ["Deadline", hc.deadline ? fmtTime(hc.deadline) : "–"]]) : empty("No hunt running."),
+            h("div", { class: "row wrap" }, hc && hc.status === "running" ? btn("Stop hunt", stopHunt, "danger sm") : btn("Start overnight hunt…", startHunt, "sm primary"))))),
+        card("Live audits", h("div", { class: "row wrap" },
+          btn("Run security audit", () => runAudit("security_audit", "Security audit", "/api/evolution/security/audit"), "sm"),
+          btn("Run performance audit", () => runAudit("performance_audit", "Performance audit", "/api/evolution/performance/audit"), "sm"))),
         card("Extension integrity", s.extensions.length ? table([{ label: "Extension", render: (e) => `${e.id} ${e.version}` }, { label: "Integrity", render: (e) => st(e.integrity_ok ? "passed" : "failed") },
           { label: "Permissions", render: (e) => e.permissions.join(", ") }, { label: "SHA-256", render: (e) => h("span", { class: "mono" }, (e.sha256 || "").slice(0, 16) + "…"), hideSm: true }], s.extensions) : empty("No extensions installed.")),
         card("Permissions", table([{ label: "Permission", key: "k" }, { label: "Meaning", key: "v" }, { label: "", render: (r) => s.permissions.sensitive.includes(r.k) ? pill("sensitive", "warning") : "" }],

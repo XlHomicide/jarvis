@@ -151,6 +151,24 @@ def complete(jid: int, device_id: str, result: dict | None = None, error: str | 
     return get_job(jid)
 
 
+def cancel_job(jid: int) -> dict:
+    """Stop a job before it starts. A job already 'claimed' (running on the device) can't be force-killed
+    remotely in this version – there is no persistent live channel back to a mid-run script, only the
+    queued-job poll. Reported honestly rather than claiming a stop that didn't happen."""
+    job = get_job(jid)
+    if not job:
+        raise DeviceError(f"Job {jid} not found")
+    if job["status"] != "queued":
+        return {"ok": False, "job_id": jid, "status": job["status"],
+                "error": "Already running or finished – can't be cancelled remotely in this version." if job["status"] == "claimed" else "Already finished."}
+    n = db.execute("UPDATE device_jobs SET status='cancelled', finished_at=? WHERE id=? AND status='queued'", (now(), jid))
+    if not n:
+        return {"ok": False, "job_id": jid, "error": "Already started running."}
+    from core.events import bus
+    bus.publish("device.job", {"id": jid, "device_id": job["device_id"], "status": "cancelled"})
+    return {"ok": True, "job_id": jid, "status": "cancelled"}
+
+
 def wait_for_job(jid: int, deadline: float) -> dict:
     """Poll until a dispatched job finishes or the deadline passes (used by the device_run tool, which must
     return a real result synchronously to whoever asked for the run)."""

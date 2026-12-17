@@ -68,3 +68,38 @@ def require(capability: str) -> None:
 
 def touches_protected(paths: list[str]) -> list[str]:
     return [p for p in paths if any(p == x or p.startswith(x) for x in PROTECTED_PATHS)]
+
+
+# ---------------------------------------------------------------- maintenance window + resource ceiling
+# Unset (empty string) means "no window configured" – maintenance runs on its existing fixed cadence,
+# unchanged from before this setting existed. The resource ceiling itself isn't a second set of numbers:
+# it reuses modules/resources.py's existing free-memory floor and I/O-saturation checks (see
+# evolution/overnight.py), since those were already tuned for this machine's RAM/USB-disk freeze history.
+def maintenance_window() -> dict:
+    return {"start": kv.get("maintenance_window_start", "") or "", "end": kv.get("maintenance_window_end", "") or ""}
+
+
+def set_maintenance_window(start: str | None, end: str | None) -> dict:
+    for label, v in (("start", start), ("end", end)):
+        if v:
+            try:
+                h, m = (int(x) for x in v.split(":"))
+                assert 0 <= h < 24 and 0 <= m < 60
+            except (ValueError, AssertionError):
+                raise ValueError(f"{label} must be HH:MM (24h), got {v!r}")
+    kv.set("maintenance_window_start", start or "")
+    kv.set("maintenance_window_end", end or "")
+    return maintenance_window()
+
+
+def in_maintenance_window(now_dt=None) -> tuple[bool, str]:
+    w = maintenance_window()
+    if not w["start"] or not w["end"]:
+        return True, "no maintenance window configured"
+    from datetime import datetime
+    dt = now_dt or datetime.now()
+    sh, sm = (int(x) for x in w["start"].split(":"))
+    eh, em = (int(x) for x in w["end"].split(":"))
+    cur, s, e = dt.hour * 60 + dt.minute, sh * 60 + sm, eh * 60 + em
+    inside = (s <= cur < e) if s <= e else (cur >= s or cur < e)  # overnight wraparound, e.g. 22:00-07:00
+    return inside, f"{'inside' if inside else 'outside'} the configured {w['start']}-{w['end']} window"

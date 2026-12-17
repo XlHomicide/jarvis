@@ -466,3 +466,59 @@ def security(p: Principal = Auth):
                                         "update-system changes", "major architectural changes",
                                         "extensions with sensitive permissions", "deploying code changes"],
             "recent_operations": evo_ops}
+
+
+# ------------------------------------------------------------------ maintenance window (owner only, no AI tool)
+class WindowIn(BaseModel):
+    start: str | None = None
+    end: str | None = None
+
+
+@router.get("/maintenance-window")
+def maintenance_window_get(p: Principal = Auth):
+    return autonomy.maintenance_window()
+
+
+@router.put("/maintenance-window")
+def maintenance_window_put(body: WindowIn, p: Principal = Auth):
+    try:
+        w = autonomy.set_maintenance_window(body.start, body.end)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    audit(p, "maintenance_window", w, "ok", None, "evolution", "moderate")
+    history.record("decision", f"Maintenance window set to {w['start'] or '(none)'}-{w['end'] or '(none)'}", outcome="applied")
+    return w
+
+
+# ------------------------------------------------------------------ overnight error hunt
+@router.get("/hunt")
+def hunt_get(p: Principal = Auth):
+    from evolution import overnight
+    return {"current": overnight.status() or {"status": "none"}, "history": overnight.history_list(10)}
+
+
+class HuntStartIn(BaseModel):
+    hours: float = 8.0
+
+
+@router.post("/hunt/start")
+def hunt_start(body: HuntStartIn, p: Principal = Auth):
+    return _tool("start_overnight_hunt", {"hours": body.hours}, p)
+
+
+@router.post("/hunt/stop")
+def hunt_stop(p: Principal = Auth):
+    return _tool("stop_hunt", {}, p)
+
+
+# ------------------------------------------------------------------ live security & performance audits
+@router.post("/security/audit")
+def security_audit_run(p: Principal = Auth):
+    from evolution import security_audit as sa
+    return _bg("security_audit", "Security audit", sa.run)
+
+
+@router.post("/performance/audit")
+def performance_audit_run(p: Principal = Auth):
+    from evolution import performance_audit as pa
+    return _bg("performance_audit", "Performance audit", pa.run)

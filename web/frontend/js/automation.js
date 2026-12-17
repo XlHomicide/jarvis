@@ -1,12 +1,13 @@
 // Automation Studio – "when this happens, do that": schedules, intervals, CPU/RAM/disk thresholds and new files trigger
 // JARVIS tool steps. Steps run through the normal approval policy (dangerous ones ask every time); nothing is approved
 // automatically. Saving goes through the automation_* tools so remote devices get the same checks as chat.
-import { get, post } from "./api.js";
-import { ago, card, empty, h, modal, pill, toast } from "./ui.js";
+import { get, post, put } from "./api.js";
+import { ago, card, empty, form, h, modal, pill, toast } from "./ui.js";
 import { workflowStudio } from "./workflows.js";
 
 const set = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
 const btn = (label, onclick, cls = "") => h("button", { class: `btn ${cls}`, onclick }, label);
+const pre = (text) => h("pre", { class: "out" }, typeof text === "string" ? text : JSON.stringify(text, null, 2));
 const RISK = { safe: "ok", moderate: "warn", dangerous: "err", forbidden: "err", depends: "" };
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const TEMPLATES = [
@@ -145,6 +146,74 @@ async function rules(root) {
   await load();
 }
 
+// Mobile Command Automation: when ON, commands the owner sends from a paired device (e.g. the phone) run
+// immediately instead of asking for approval each time, exactly like a command already does from the
+// desktop today. OFF (the default) restores the normal approval flow for those requests – it never touches
+// the forbidden-pattern floor, which always applies either way.
+async function mobileCommands(root) {
+  const state = h("div"), devicesBox = h("div"), jobsBox = h("div");
+  root.append(h("div", { class: "muted", style: { marginBottom: "12px" } },
+    "Let commands sent from a paired device (like your phone) run right away, the same way they already do from the desktop. Off by default – turning it off blocks new automated runs immediately; anything already running can still be stopped below."),
+    state, devicesBox, jobsBox);
+
+  async function loadState() {
+    const s = await get("/api/devices/mobile-automation");
+    set(state, card("Mobile Command Automation", h("div", { class: "row", style: { gap: "10px" } },
+      h("label", { class: "switch", title: s.enabled ? "On" : "Off" }, h("input", { type: "checkbox", checked: s.enabled, onchange: async (e) => {
+        const r = await put("/api/devices/mobile-automation", { enabled: e.target.checked });
+        toast({ title: `Mobile Command Automation ${r.enabled ? "on" : "off"}` });
+        e.target.checked = r.enabled;
+      } }), h("span")),
+      h("span", {}, s.enabled ? "On – paired devices auto-execute commands sent from them." : "Off – commands from paired devices need your approval, like any other remote request."))));
+  }
+
+  async function loadDevices() {
+    const list = await get("/api/devices");
+    const showPaths = async (d) => {
+      const ap = await get(`/api/devices/${d.device_id}/authorized-paths`);
+      const addPath = async () => {
+        const f = await form("Authorise a directory for inspection", [{ name: "path", label: "Absolute path on that device", placeholder: "/home/user/project" }], "Authorise");
+        if (f && f.path) {
+          const r = await post(`/api/devices/${d.device_id}/authorized-paths`, { path: f.path });
+          if (r.pending_approval) toast({ title: "Approval requested", body: r.message, level: "warning" }, 8000);
+          showPaths(d);
+        }
+      };
+      const inspect = async (path) => {
+        toast({ title: "Scanning…", body: path });
+        try {
+          const r = await post(`/api/devices/${d.device_id}/inspect`, { path });
+          modal(`Inspection – ${path}`, h("div", { class: "col" }, h("div", { class: "row wrap" },
+            h("span", {}, `${r.files_scanned ?? 0} files scanned`), r.git ? pill(`git: ${r.git.dirty_files} dirty`) : null,
+            r.manifests?.length ? pill(r.manifests.join(", ")) : null), pre(r)));
+        } catch (e) { toast({ title: "Inspection failed", body: e.message, level: "error" }, 9000); }
+      };
+      modal(`Authorised paths – ${d.name}`, h("div", { class: "col" },
+        ap.authorized.length ? ap.authorized.map((p) => h("div", { class: "row", style: { gap: "8px" } }, h("span", { class: "mono grow" }, p), btn("Inspect", () => inspect(p), "sm"))) : empty("No directories authorised yet."),
+        h("div", {}, btn("+ Authorise a directory…", addPath, "sm"))));
+    };
+    set(devicesBox, card("Paired devices", list.length ? list.map((d) => h("div", { class: "row", style: { gap: "10px" } },
+      pill(d.status, d.status === "active" ? "ok" : d.status === "pending" ? "warn" : "err"),
+      h("span", { class: "grow" }, `${d.name} (${d.os || "?"})`),
+      h("span", { class: "muted", style: { fontSize: "12px" } }, d.last_seen ? `seen ${ago(d.last_seen)}` : "never seen"),
+      btn("Authorised paths…", () => showPaths(d), "sm"),
+      btn("Revoke", async () => { if (await modal(`Revoke "${d.name}"?`, h("div", {}, "It will no longer be able to run commands or be inspected."), [{ label: "Revoke", class: "danger" }])) { await post(`/api/devices/${d.device_id}/revoke`); loadDevices(); } }, "sm danger")))
+      : empty("No devices paired yet.")));
+  }
+
+  async function loadJobs() {
+    const jobs = await get("/api/devices/jobs/history?limit=20");
+    set(jobsBox, card("Recent device jobs", jobs.length ? jobs.map((j) => h("div", { class: "row", style: { gap: "10px" } },
+      pill(j.status, j.status === "done" ? "ok" : j.status === "queued" || j.status === "claimed" ? "warn" : "err"),
+      h("span", { class: "mono" }, j.device_id), h("span", { class: "grow mono", style: { fontSize: "12px" } }, j.script.slice(0, 80)),
+      h("span", { class: "muted", style: { fontSize: "12px" } }, ago(j.created_at)),
+      j.status === "queued" ? btn("Stop", async () => { await post(`/api/devices/jobs/${j.id}/cancel`); loadJobs(); }, "sm danger") : null))
+      : empty("No device jobs yet.")));
+  }
+
+  await Promise.all([loadState(), loadDevices(), loadJobs()]);
+}
+
 // Automation Studio = visual Workflows (connected steps, conditions, schedules, live runs) + the original simple trigger→steps rules.
 export async function automation(root) {
   let tab = sessionStorage.getItem("jarvis_auto_tab") || "workflows", cleanup = null;
@@ -152,8 +221,8 @@ export async function automation(root) {
   async function mount() {
     cleanup?.(); cleanup = null; set(box);
     sessionStorage.setItem("jarvis_auto_tab", tab);
-    set(tabs, [["workflows", "Workflows (visual)"], ["rules", "Simple rules"]].map(([k, l]) => h("button", { class: `tab ${tab === k ? "active" : ""}`, onclick: () => { tab = k; mount(); } }, l)));
-    const r = await (tab === "workflows" ? workflowStudio(box) : rules(box));
+    set(tabs, [["workflows", "Workflows (visual)"], ["rules", "Simple rules"], ["mobile", "Mobile Commands"]].map(([k, l]) => h("button", { class: `tab ${tab === k ? "active" : ""}`, onclick: () => { tab = k; mount(); } }, l)));
+    const r = await (tab === "workflows" ? workflowStudio(box) : tab === "mobile" ? mobileCommands(box) : rules(box));
     cleanup = typeof r === "function" ? r : null;
   }
   root.append(h("div", { class: "view-head" }, h("div", {}, h("h1", {}, "Automation Studio"), h("div", { class: "sub" }, "Build workflows of connected steps with conditions and schedules, or keep using simple “when this, do that” rules. Dangerous steps always wait for your approval."))), tabs, box);

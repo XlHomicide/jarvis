@@ -33,6 +33,11 @@ def recent(limit: int = 100, kind: str | None = None) -> list[dict]:
     return rows
 
 
+def has_ref(ref: str) -> bool:
+    """Whether anything has already been recorded against this ref (e.g. an error already investigated)."""
+    return db.one("SELECT 1 AS x FROM dev_history WHERE ref=? LIMIT 1", (ref,)) is not None
+
+
 def failed_approaches(ref: str) -> list[str]:
     """Patch fingerprints that already failed for a given target (self-repair never repeats them)."""
     rows = db.query("SELECT details FROM dev_history WHERE kind='failed_change' AND ref=?", (ref,))

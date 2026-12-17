@@ -45,6 +45,13 @@ def locate(error_text: str) -> list[dict]:
     return frames
 
 
+def error_ref(error_text: str) -> str:
+    """The dev_history ref self-repair uses for a given error text – same fingerprint investigate() and
+    repair() already compute internally, exposed so callers (the overnight hunt) can check for an existing
+    investigation/repair before re-running one."""
+    return "err:" + hashlib.sha1(error_text.encode()).hexdigest()[:12]
+
+
 def investigate(error_text: str) -> dict:
     """Analysis only (allowed in every autonomy mode): component, root cause, strategy."""
     autonomy.require("analyse")
@@ -66,14 +73,14 @@ def investigate(error_text: str) -> dict:
     out["frames"] = frames
     out["files_to_change"] = [f for f in out.get("files_to_change", []) if (ROOT_DIR / f).is_file()] or files
     history.record("analysis", f"Investigated error in {out.get('component', '?')}", {"root_cause": out.get("root_cause")},
-                   ref="err:" + hashlib.sha1(error_text.encode()).hexdigest()[:12], outcome=out.get("confidence"))
+                   ref=error_ref(error_text), outcome=out.get("confidence"))
     return out
 
 
 def repair(error_text: str) -> dict:
     """Investigate then prepare a validated fix on an isolated branch (needs approval to deploy)."""
     autonomy.require("develop")
-    ref = "err:" + hashlib.sha1(error_text.encode()).hexdigest()[:12]
+    ref = error_ref(error_text)
     diag = investigate(error_text)
     if not diag.get("is_code_bug", True):
         history.record("bug", f"Not a code defect: {diag.get('component')}", diag, ref=ref, outcome="environmental")

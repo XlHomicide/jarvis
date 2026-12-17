@@ -48,9 +48,18 @@ def test_pair_approve_authenticate_and_run_a_job_over_http():
         assert done.status_code == 200, done.text
         assert done.json()["status"] == "done"
 
-        listed = c.get("/api/devices").json()
+        listed = c.get("/api/devices", headers=H).json()
         assert any(d["device_id"] == device_id and d["status"] == "active" for d in listed)
         assert all("token_hash" not in d for d in listed)  # never exposed over the API
+
+
+def test_list_and_revoke_require_owner_auth():
+    """GET /api/devices and POST /{id}/revoke list/control every paired device – they must never be reachable
+    without a real JARVIS session (they used to have no auth dependency at all)."""
+    with client() as c:
+        assert c.get("/api/devices").status_code == 401
+        assert c.post("/api/devices/some-id/revoke").status_code == 401
+        assert c.get("/api/devices", headers=H).status_code == 200
 
 
 def test_wrong_device_token_is_rejected():

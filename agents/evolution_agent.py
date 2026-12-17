@@ -300,6 +300,48 @@ def autonomy_status(a):
     return autonomy.policy()
 
 
+# ---------------------------------------------------------------- overnight error hunt
+@registry.tool(E, "start_overnight_hunt", "Start an overnight error hunt: repeated cycles of diagnostics, dependency checks, the regression "
+               "suite and self-repair (investigate always; prepare a fix only in autonomy modes that allow development) until the budget "
+               "of hours runs out. Never deploys anything itself – fixes still need deploy_upgrade approval.",
+               _p(hours={"type": "number"}), risk="moderate")
+def start_overnight_hunt(a, ctx):
+    from evolution import overnight
+    try:
+        return overnight.start(a.get("hours") or 8.0, requested_by=ctx.principal.username, source=ctx.principal.client)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+@registry.tool(E, "hunt_status", "Status of the current or most recent overnight error hunt (cycles run, findings so far).")
+def hunt_status(a):
+    from evolution import overnight
+    return overnight.status() or {"status": "none"}
+
+
+@registry.tool(E, "stop_hunt", "Stop the currently running overnight error hunt.")
+def stop_hunt(a):
+    from evolution import overnight
+    return overnight.stop()
+
+
+# ---------------------------------------------------------------- security & performance audits
+@registry.tool(E, "security_audit", "Audit the LIVE system's security posture: secret-looking patterns in tracked files (file:line and "
+               "pattern name only, never the matched value), dependency CVEs if a scanner is installed, token/secrets file permissions, "
+               "API route authentication coverage, and the autonomy/protected-paths safety rules. Distinct from the sandboxed scan of "
+               "newly generated code done before every install.")
+def security_audit(a):
+    from evolution import security_audit as sa
+    return sa.run()
+
+
+@registry.tool(E, "performance_audit", "Audit JARVIS's own performance: its process RSS/thread/open-file counts with a trend across recent "
+               "audits (not a single-sample guess), slow tool calls (over 1s average), and its own systemd services.")
+def performance_audit(a):
+    from evolution import performance_audit as pa
+    return pa.run()
+
+
 # ---------------------------------------------------------------- orchestration
 @registry.tool(E, "delegate_to_agent", "Give a task to one specialist agent (uses only that agent's tools).",
                _p(["agent", "task"], agent=S, task=S))
