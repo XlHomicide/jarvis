@@ -24,7 +24,7 @@ export async function modules(root) {
   const prefsBox = h("div");
   const jobs = {};
   root.append(h("div", { class: "view-head" }, h("div", {}, h("h1", {}, "Modules"),
-    h("div", { class: "sub" }, "Integrated capabilities – a module counts as operational only when its live health check succeeds")),
+    h("div", { class: "sub" }, "A module counts as operational only when its live health check succeeds.")),
     h("div", { class: "actions" }, btn("Check all", () => load(true), "primary"))), prefsBox, list, h("div", { style: { marginTop: "16px" } }, discoveryPanel()));
 
   let data = [];

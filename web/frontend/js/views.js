@@ -638,7 +638,9 @@ async function settings(root) {
       h("label", { class: "field" }, "Microphone", micSel), h("label", { class: "field" }, "Speaker", spkSel), h("label", { class: "field" }, "Voice detection sensitivity (lower = more sensitive)", sens),
       h("label", { class: "switch" }, auto, "Play spoken alerts/briefings on this device"),
       h("label", { class: "field" }, "Volume ", volLabel, vol),
-      field("voice_speed", "Speech speed (0.5–2.0)", "number"), field("voice_buffer_s", "Speech buffer, seconds (0 = start at once; raise it if speech pauses between sentences)", "number"), field("continuous_conversation", "Continuous conversation", "checkbox"),
+      field("voice_speed", "Speech speed (0.5–2.0)", "number"),
+      Object.assign(field("voice_buffer_s", "Speech buffer (seconds)", "number"), { title: "0 = start speaking at once; raise it if speech pauses between sentences." }),
+      field("continuous_conversation", "Continuous conversation", "checkbox"),
       btn("Test voice", () => voice.say("Good day. All systems are operational."), "sm"))));
     prefs.append(voiceCard, engineCard);
   })();
